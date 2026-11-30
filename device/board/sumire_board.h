@@ -41,20 +41,26 @@ static const unsigned char sum_panel_off[] = { 0x05, 0x01, 0x00, 0x00, 0x14, 0x0
  * static const unsigned char sum_panel_on_alt[] = { 0x05, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x29 };
  */
 
-/* --- Адреса, которые надо уточнить на конкретном аппарате --------------- */
+/* --- Адреса, подтверждённые деревом Sony -------------------------------- */
 
-/* TODO: физический адрес splash-буфера, который оставляет загрузчик Sony (LK).
- * У OnePlus 2 это 0x03401000; у Sony может быть иначе. Пока 0 — буфер
- * выделяется драйвером в известной области RAM.
+/* cont_splash_mem: msm8994.dtsi, reserved region
+ *   reg = <0 0x03401000 0 0x2200000>   (34 MiB)
+ * Тот же адрес, что использует порт OnePlus 2 (0x03401000) — удачное совпадение:
+ * оба телефона на MSM8994 с одинаковой раскладкой Qualcomm.
  */
-#define SUM_FB_PHYS            0x00000000ULL
+#define SUM_FB_PHYS            0x03401000ULL
+#define SUM_FB_SIZE            0x02200000u
 
-/* TODO: I2C-адрес Synaptics clearpad и номер шины (у OP2 другой контроллер).
- * На Z5 тач — Synaptics clearpad; точный адрес искать в
- * msm8994-kitakami_common.dtsi / touch-узле, в sumire_common его нет.
+/* Тач: msm8994-kitakami_common.dtsi
+ *   synaptics_clearpad@2c на i2c@f9928000 (BLSP1 QUP6, i2c_6)
+ *   compatible = "synaptics,clearpad"
+ *   irq_gpio = <&msm_gpio 42>, reset_gpio = <&msm_gpio 109>
  */
-#define SUM_TOUCH_I2C_BUS      0
-#define SUM_TOUCH_I2C_ADDR     0x00
+#define SUM_TOUCH_I2C_BASE     0xF9928000u
+#define SUM_TOUCH_I2C_BUS      6
+#define SUM_TOUCH_I2C_ADDR     0x2C
+#define SUM_TOUCH_IRQ_GPIO     42
+#define SUM_TOUCH_RESET_GPIO   109
 
 /* Подсветка/индикатор: у sumire светодиод и вспышка сидят на PWM-каналах
  * PMI8994 (msm8994-kitakami_sumire_common.dtsi):

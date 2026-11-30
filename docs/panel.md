@@ -53,3 +53,8 @@ off-state: dsi_hs_mode
 
 - Адрес splash-буфера, который оставляет загрузчик Sony (LK). У OnePlus 2 это `0x03401000`; у Sony может быть иначе, и тогда буфер надо выделять самим в известной области RAM.
 - Пины подсветки и питания панели (`vdd`, `vddio`, `lab/ibb`) из `msm8994-kitakami_sumire_*.dtsi`.
+
+## Подтверждено деревом Sony (2026-11-30)
+
+- **Splash-регион**: `cont_splash_mem` в `msm8994.dtsi` — `reg = <0 0x03401000 0 0x2200000>` (34 МиБ). Это **тот же адрес 0x03401000**, что использует порт OnePlus 2, то есть константу не надо угадывать.
+- **Тач**: `synaptics_clearpad@2c` на `i2c@f9928000` (BLSP1 QUP6, i2c_6), `compatible = "synaptics,clearpad"`, IRQ GPIO 42, reset GPIO 109 (`msm8994-kitakami_common.dtsi`).

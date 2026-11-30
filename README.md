@@ -62,6 +62,17 @@
 | `akshaynexus/OneiOS` (`tools/oneios-tool`, `runtime/`, MIT) | символизация, логи, kernel collection, подпись, staging по adb |
 | Sony `android_kernel_sony_msm8994` | панель, тач, питание — как референс (GPL, только чтение) |
 
+## Что уже лежит в репозитории
+
+| Путь | Что |
+|---|---|
+| `docs/plan.md` | порядок работ, риски, команды трекера |
+| `device/board/sumire_board.h` | панель, splash-регион, тач, подсветка — константы из дерева Sony |
+| `device/board/sum_battery.h` | пороги батареи sumire |
+| `device/drivers/sum_rmi4.cpp` | транспорт RMI4 для тача (PDT, F12) |
+| `device/patches/` | патчи: плата SUMIRE для XNU, адрес журнала для шима |
+| `tools/sumboot/` | Rust-утилита boot-образов Sony (2 теста проходят) |
+
 ## Правила
 
 - Новый код — **Rust**; C/C++ только XNU, IOKit, патчи существующего C/C++ и vendor ABI. Python — только dev-скрипты, не на устройстве.

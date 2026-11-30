@@ -11,11 +11,7 @@
 
 ## iOSOnAnd tracker
 
-Статус порта должен жить на трекере iOSOnAnd (https://hackios.appaiproxy.com), репозиторий `OWNER/ios-sumire`, slug устройства **пока не создан** — Xperia Z5 в трекере отсутствует. После появления репозитория на GitHub:
-
-```sh
-node cli.mjs repo-add OWNER/ios-sumire --new-device "Xperia Z5 dual" --model sumire --soc "Snapdragon 810 (MSM8994)"
-```
+Страница порта: **https://hackios.appaiproxy.com/device/xperia-z5-dual** (репозиторий `MatveyGatiki/ios-sumire`, slug `xperia-z5-dual`, репозиторий уже заведён и подтверждён как owner).
 
 Следовать скиллу `iosonand-tracker` (`.claude/skills/iosonand-tracker/SKILL.md`; актуальная версия — https://hackios.appaiproxy.com/SKILL.md):
 

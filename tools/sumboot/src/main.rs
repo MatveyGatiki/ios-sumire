@@ -26,9 +26,9 @@ const DEFAULT_PAGE_SIZE: usize = 4096;
 ///   BOARD_RAMDISK_OFFSET     0x02000000
 ///   page size 4096 (BOARD_FLASH_BLOCK_SIZE 262144 / 64)
 const SUM_BASE: u32 = 0x0000_0000;
-const SUM_KERNEL_OFFSET: u32 = 0x0000_8000;
+const SUM_KERNEL_OFFSET: u32 = 0x0008_0000;  // matches the base toolchain's mkbootimg call
 const SUM_TAGS_OFFSET: u32 = 0x0000_0100;
-const SUM_RAMDISK_OFFSET: u32 = 0x0200_0000;
+const SUM_RAMDISK_OFFSET: u32 = 0x0100_0000; // matches the base toolchain
 const SUM_SECOND_OFFSET: u32 = 0x00f0_0000;
 
 fn main() -> ExitCode {

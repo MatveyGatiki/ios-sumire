@@ -1,0 +1,11 @@
+name: smoke
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/smoke.yml"
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - run: uname -a && echo "actions works for this repo"

@@ -62,16 +62,18 @@ static const unsigned char sum_panel_off[] = { 0x05, 0x01, 0x00, 0x00, 0x14, 0x0
 #define SUM_TOUCH_IRQ_GPIO     42
 #define SUM_TOUCH_RESET_GPIO   109
 
-/* Подсветка/индикатор: у sumire светодиод и вспышка сидят на PWM-каналах
- * PMI8994 (msm8994-kitakami_sumire_common.dtsi):
- *   pmi8994_pwm_1 -> somc,pwm-channel 0, max 460
- *   pmi8994_pwm_2 -> somc,pwm-channel 1, max 511
- *   pmi8994_pwm_3 -> somc,pwm-channel 2, max 154
- * Пригодится и как канал вывода (мигание), и для подсветки.
+/* Подсветка: bl_ctrl_wled на PMI8994 (dsi-panel-sumire.dtsi)
+ *   qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_wled"
+ *   bl-min-level = 1, bl-max-level = 4095
+ *   qpnp-lab-limit-maximum-current = 200 mA, qpnp-ibb-limit-maximum-current = 800 mA
+ *   somc,lab-output-voltage / somc,ibb-output-voltage = 5.4 V (первый вариант панели)
+ * Это НЕ GPIO: подсветка — WLED-периферия PMIC, как у OP2.
  */
-#define SUM_PWM_MAX_CH0        460
-#define SUM_PWM_MAX_CH1        511
-#define SUM_PWM_MAX_CH2        154
+#define SUM_BL_CTRL_WLED       1
+#define SUM_BL_MIN_LEVEL       1
+#define SUM_BL_MAX_LEVEL       4095
+#define SUM_BL_LAB_UV          5400000
+#define SUM_BL_IBB_UV          5400000
 
 /* TODO: пины подсветки и питания панели — из msm8994-kitakami_sumire_*.dtsi */
 #define SUM_BL_GPIO            0

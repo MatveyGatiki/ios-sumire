@@ -1,0 +1,53 @@
+Патч шима под sumire: сделать адрес журнала и шаг строки кадра переопределяемыми.
+
+Зачем: shim пишет журнал (ramoops) по жёстко заданному адресу OnePlus 2 (0xac0be000).
+У Xperia Z5 журнал другой — 0x1FE00000 (ramoops_region в
+arch/arm/boot/dts/qcom/msm8994-kitakami_common.dtsi: android,ramoops-buffer-start).
+Писать в чужой адрес нельзя: это может затереть чужую память.
+
+Тот же приём для шага строки кадра: FB_STRIDE = 4352 (1088 * 4) взят у OnePlus 2,
+у Sony шаг может отличаться и должен проверяться по факту.
+
+--- a/shim/main.c
++++ b/shim/main.c
+@@ -7,7 +7,14 @@
+ #include "loader.h"
+ #include "sdhci.h"
+ 
+-#define RAMOOPS_CONSOLE	0xac0be000UL
++/*
++ * Расположение журнала (persistent_ram_buffer) зависит от телефона:
++ *   OnePlus 2 (MSM8994) : 0xac0be000
++ *   Xperia Z5  (sumire) : 0x1FE00000  (msm8994-kitakami_common.dtsi, ramoops_region)
++ * Переопределяется при сборке: -DRAMOOPS_CONSOLE=0x1FE00000UL
++ */
++#ifndef RAMOOPS_CONSOLE
++#define RAMOOPS_CONSOLE	0xac0be000UL
++#endif
+ #define RAMOOPS_SIG	0x43474244U
+ 
+ void *memcpy(void *dest, const void *src, unsigned long n)
+
+--- a/shim/console.h
++++ b/shim/console.h
+@@ -1,9 +1,13 @@
+ #pragma once
+ #include <stdint.h>
+ 
++#ifndef FB_BASE
+ #define FB_BASE		0x03401000UL	/* cont_splash_mem on MSM8994 OnePlus 2 */
++#endif
+ #define FB_W		1080
+ #define FB_H		1920
++#ifndef FB_STRIDE
+ #define FB_STRIDE	4352		/* 1088 * 4 bytes per row */
++#endif
+ 
+ #define BLACK		0x00000000U
+ #define DARK_BLUE	0x00000040U
+
+# Сборка шима для sumire:
+#   make CROSS_COMPILE=arm-none-eabi- \
+#        EXTRA_CFLAGS="-DRAMOOPS_CONSOLE=0x1FE00000UL"
+# (FB_STRIDE оставить по умолчанию до проверки на экране; если картинка
+#  «съезжает» по диагонали — шаг строки неверный, подобрать 4320 или 4352.)

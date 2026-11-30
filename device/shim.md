@@ -35,3 +35,15 @@
 - `device/shim/` — патч к `start.S` (размер RAM, таблицы) и `loader.c` (имя payload).
 - `SUMDigitizer` — RMI4 (см. `device/drivers/README.md`).
 - `SUMBattery` — значения из `batterydata-kitakami-sumire-*.dtsi`.
+
+### Патч 0002: адрес журнала
+
+amoops у OnePlus 2 — `0xac0be000`, у Xperia Z5 — **`0x1FE00000`** (`ramoops_region` в `msm8994-kitakami_common.dtsi`, буфер 2 МБ, консоль 1 МБ). Патч `device/patches/0002-shim-sumire.patch` делает адрес переопределяемым при сборке:
+
+`sh
+make CROSS_COMPILE=arm-none-eabi- EXTRA_CFLAGS="-DRAMOOPS_CONSOLE=0x1FE00000UL"
+`
+
+Это важно не только для логов: запись журнала по адресу OnePlus 2 на Z5 — это запись в чужую область памяти.
+
+FB_STRIDE (`4352`) в том же патче сделан переопределяемым: если картинка поедет по диагонали, шаг строки у Sony другой.

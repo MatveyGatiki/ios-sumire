@@ -75,8 +75,5 @@ static const unsigned char sum_panel_off[] = { 0x05, 0x01, 0x00, 0x00, 0x14, 0x0
 #define SUM_BL_LAB_UV          5400000
 #define SUM_BL_IBB_UV          5400000
 
-/* TODO: пины подсветки и питания панели — из msm8994-kitakami_sumire_*.dtsi */
-#define SUM_BL_GPIO            0
-
 #endif /* ARM64_BOARD_SUMIRE */
 #endif /* _SUMIRE_BOARD_H */

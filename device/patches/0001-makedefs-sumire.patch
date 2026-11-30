@@ -1,0 +1,20 @@
+Добавление платы SUMIRE (Sony Xperia Z5, sumire) к базе MSM8994.
+
+Платформенный define ARM64_BOARD_CONFIG_MSM8994 остаётся: Z5 — тот же SoC,
+и весь платформенный код базы обёрнут именно в него. SUMIRE включает только
+отличия платы (панель, тач, питание, Wi-Fi).
+
+--- a/makedefs/MakeInc.def
++++ b/makedefs/MakeInc.def
+@@ -24,7 +24,7 @@
+ # ARM64 machine configurations
+ #
+ 
+-SUPPORTED_ARM64_MACHINE_CONFIGS = S5L8960X T7000 T7001 S8000 S8001 T8010 T8011 BCM2837 MSM8994
++SUPPORTED_ARM64_MACHINE_CONFIGS = S5L8960X T7000 T7001 S8000 S8001 T8010 T8011 BCM2837 MSM8994 SUMIRE
+@@ -61,4 +61,5 @@
+ MACHINE_FLAGS_ARM64_T8010 = -DARM64_BOARD_CONFIG_T8010 -mcpu=hurricane
+ MACHINE_FLAGS_ARM64_T8011 = -DARM64_BOARD_CONFIG_T8011 -mcpu=hurricane
+ MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837
+ MACHINE_FLAGS_ARM64_MSM8994 = -DARM64_BOARD_CONFIG_MSM8994 -march=armv8-a
++MACHINE_FLAGS_ARM64_SUMIRE = -DARM64_BOARD_CONFIG_MSM8994 -DARM64_BOARD_SUMIRE -march=armv8-a

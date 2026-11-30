@@ -1,0 +1,69 @@
+name: build-xnu (macOS)
+
+# The MSM8994 base requires a macOS host with Apple clang (Xcode 10.3-compatible)
+# and a macOS SDK: `make SDKROOT=macosx`. Linux/Windows cannot build it.
+#
+# Two jobs of work in one run:
+#   1. build the unmodified base (MACHINE_CONFIGS=MSM8994) — proves the runner can
+#      build this tree at all;
+#   2. build our SUMIRE variant on top (patch + config + board header).
+# Step 2 is allowed to fail without failing the run; the log says why.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/build-xnu.yml"
+      - "device/**"
+
+jobs:
+  build:
+    runs-on: macos-13
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcode-select -p
+          clang --version
+          sw_vers
+          if ! command -v llvm-objcopy >/dev/null; then brew install llvm || true; fi
+
+      - name: Fetch the base XNU (OnePlus 2 port)
+        run: |
+          git clone --depth 1 --branch msm8994 https://github.com/Veerhooda/xnu.git workbase
+
+      - name: Build 1 — unmodified base (MSM8994)
+        working-directory: workbase
+        run: |
+          set -o pipefail
+          make SDKROOT=macosx ARCH_CONFIGS=ARM64 KERNEL_CONFIGS=DEVELOPMENT \
+               MACHINE_CONFIGS=MSM8994 2>&1 | tee ../base-build.log | tail -40
+          ls -la BUILD/obj/*/ 2>/dev/null | head -20 || true
+
+      - name: Apply the SUMIRE delta
+        run: |
+          cd workbase
+          patch -p1 < ../device/patches/0001-makedefs-sumire.patch || echo "PATCH FAILED (kept going for the log)"
+          cp ../device/MASTER.arm64.sumire config/ 2>/dev/null || true
+          cp ../device/board/sumire_board.h iokit/Kernel/arm/ 2>/dev/null || true
+          grep -n "SUMIRE" makedefs/MakeInc.def | head -5
+
+      - name: Build 2 — SUMIRE variant
+        working-directory: workbase
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          make SDKROOT=macosx ARCH_CONFIGS=ARM64 KERNEL_CONFIGS=DEVELOPMENT \
+               MACHINE_CONFIGS=SUMIRE 2>&1 | tee ../sumire-build.log | tail -40 || true
+
+      - name: Upload logs and any kernel
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xnu-build-logs
+          path: |
+            base-build.log
+            sumire-build.log
+            workbase/BUILD/obj/**/kernel.development*
+          if-no-files-found: warn

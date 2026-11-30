@@ -1,0 +1,31 @@
+# секреты и трекер
+.env
+.env.*
+cli.mjs
+TRACKER_QUEUE.md
+.iosonand-verify
+
+# сборка
+/build/
+/out/
+/logs/
+target/
+*.img
+*.elf
+*.dtb
+
+# vendor-файлы
+/firmware/
+/vendor/
+*.ipsw
+*.sin
+*.mbn
+
+# локальные инструменты
+/tools/bin/
+__pycache__/
+*.pyc
+
+# редакторы
+.vscode/
+.idea/

@@ -48,3 +48,29 @@ adb shell dd if=/dev/block/mmcblk0p29 of=/tmp/boot.img bs=1M
 adb pull /tmp/boot.img
 # затем: ELF, сегмент 2 (p_vaddr 0x1e00000) -> это DTB
 ```
+
+## Состояние аппарата (2026-12-01)
+
+| Что | Значение |
+|---|---|
+| Загрузчик | **разблокирован**: `ro.boot.flash.locked = 0`, `verifiedbootstate = orange` |
+| Код разблокировки | подошёл код, выданный Sony **по IMEI 2** (у E6683 два IMEI; код по первому не принимался) |
+| Recovery | TWRP 3.2.3-0 (раздел `FOTAKernel`), root-adb работает |
+| `boot` | стоковый образ снят дампом (64 МБ, md5 `96f6dd1fd5639121e7f49d258430a47c`), после экспериментов восстановлен |
+| DTB | извлечён из стокового `boot`: сегмент ELF по `0x1e00000`, 749 878 байт, модель `SoMC Sumire-DSDS` |
+| Данные | стёрты при разблокировке (ожидаемо), DRM-ключи камеры потеряны навсегда |
+
+Проверено после восстановления: система грузится, adb отвечает, разблокировка сохраняется.
+
+### Как снять дамп образа снова
+
+```sh
+adb shell dd if=/dev/block/mmcblk0p29 of=/tmp/boot.img bs=1M
+adb pull /tmp/boot.img
+```
+
+### Как вернуть стоковый boot
+
+```sh
+fastboot flash boot boot-stock.img
+```

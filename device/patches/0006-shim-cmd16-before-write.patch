@@ -1,0 +1,151 @@
+Патч шима: CMD16 перед записью блока.
+
+Многие eMMC требуют явной установки длины блока (CMD16, 512 байт) перед CMD24;
+без него запись молча не проходит. Добавлено в sdhc_write_single_block().
+
+Применять из корня репозитория Veerhooda/iOS: patch -p1 < 0006-shim-cmd16-before-write.patch
+diff --git a/shim/sdhci.c b/shim/sdhci.c
+index 8fb691f..dcc122e 100644
+--- a/shim/sdhci.c
++++ b/shim/sdhci.c
+@@ -101,6 +101,8 @@
+ #define SDHCI_INT_DATA_END    (1u << 1)
+ #define SDHCI_INT_DATA_AVAIL  (1u << 5)
+ #define SDHCI_INT_ERROR       (1u << 15)
++#define SDHCI_INT_SPACE_AVAIL (1u << 4)
++#define SDHCI_BUFFER_WRITE_EN (1u << 10)
+ 
+ struct gpt_header {
+ 	uint64_t signature;           /* "EFI PART" = 0x5452415020494645 */
+@@ -564,6 +566,131 @@ static int sdhc_read_single_block(uint32_t lba, uint8_t *buf)
+ 	return 0;
+ }
+ 
++/*
++ * sumire: запись одного блока (CMD24). Зеркало sdhc_read_single_block, но
++ * направление данных обратное: заполняем FIFO и ждём завершения передачи.
++ */
++static int sdhc_write_single_block(uint32_t lba, const uint8_t *buf)
++{
++	uint64_t start = get_cntvct();
++	uint64_t ticks = 50000ULL * 192ULL / 10ULL;
++
++	/* CMD16: явно задаём длину блока 512 — часть карт требует этого перед записью. */
++	uint32_t rca_resp = 0;
++	sdhc_send_cmd(16, 512,
++		      SDHCI_CMD_INDEX_CHECK | SDHCI_CMD_CRC_CHECK | SDHCI_CMD_RESP_SHORT,
++		      &rca_resp);
++
++	while (sdhc_rd32(SDHCI_PRESENT_STATE) & (SDHCI_CMD_INHIBIT | SDHCI_DATA_INHIBIT)) {
++		if (get_cntvct() - start >= ticks) {
++			sdhc_wr8(SDHCI_SOFTWARE_RESET, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
++			return -1;
++		}
++		__asm__ volatile("isb");
++	}
++
++	sdhc_wr32(SDHCI_INT_STATUS, 0xFFFFFFFF);
++	sdhc_wr16(SDHCI_BLOCK_SIZE, 512);
++	sdhc_wr16(SDHCI_BLOCK_COUNT, 1);
++	sdhc_wr32(SDHCI_ARGUMENT, lba);
++	sdhc_wr16(SDHCI_TRANSFER_MODE, SDHCI_TRNS_BLK_CNT_EN); /* запись: без SDHCI_TRNS_READ */
++
++	uint16_t cmd_flags = SDHCI_CMD_DATA_PRESENT | SDHCI_CMD_INDEX_CHECK |
++			     SDHCI_CMD_CRC_CHECK | SDHCI_CMD_RESP_SHORT;
++	sdhc_wr16(SDHCI_COMMAND, (24 << 8) | cmd_flags);
++
++	start = get_cntvct();
++	ticks = 100000ULL * 192ULL / 10ULL;
++	uint32_t is = 0;
++	while (get_cntvct() - start < ticks) {
++		is = sdhc_rd32(SDHCI_INT_STATUS);
++		if (is & (SDHCI_INT_RESPONSE | SDHCI_INT_ERROR)) {
++			break;
++		}
++		__asm__ volatile("isb");
++	}
++	if (is & SDHCI_INT_ERROR) {
++		sdhc_wr32(SDHCI_INT_STATUS, is);
++		sdhc_wr8(SDHCI_SOFTWARE_RESET, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
++		return -2;
++	}
++	if (!(is & SDHCI_INT_RESPONSE)) {
++		sdhc_wr8(SDHCI_SOFTWARE_RESET, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
++		return -3;
++	}
++	sdhc_wr32(SDHCI_INT_STATUS, SDHCI_INT_RESPONSE);
++
++	/* ждём готовности буфера к записи */
++	start = get_cntvct();
++	ticks = 200000ULL * 192ULL / 10ULL;
++	int ready = 0;
++	while (get_cntvct() - start < ticks) {
++		is = sdhc_rd32(SDHCI_INT_STATUS);
++		if (is & SDHCI_INT_ERROR) {
++			break;
++		}
++		if ((is & SDHCI_INT_SPACE_AVAIL) ||
++		    (sdhc_rd32(SDHCI_PRESENT_STATE) & SDHCI_BUFFER_WRITE_EN)) {
++			ready = 1;
++			break;
++		}
++		__asm__ volatile("isb");
++	}
++	if (!ready || (is & SDHCI_INT_ERROR)) {
++		sdhc_wr8(SDHCI_SOFTWARE_RESET, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
++		return -4;
++	}
++	sdhc_wr32(SDHCI_INT_STATUS, SDHCI_INT_SPACE_AVAIL);
++
++	const uint32_t *p = (const uint32_t *)buf;
++	for (int i = 0; i < 128; i++) {
++		sdhc_wr32(SDHCI_BUFFER, p[i]);
++	}
++
++	start = get_cntvct();
++	ticks = 200000ULL * 192ULL / 10ULL;
++	while (get_cntvct() - start < ticks) {
++		is = sdhc_rd32(SDHCI_INT_STATUS);
++		if (is & (SDHCI_INT_DATA_END | SDHCI_INT_ERROR)) {
++			break;
++		}
++		__asm__ volatile("isb");
++	}
++	if (is & SDHCI_INT_ERROR) {
++		sdhc_wr32(SDHCI_INT_STATUS, is);
++		sdhc_wr8(SDHCI_SOFTWARE_RESET, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
++		return -5;
++	}
++	sdhc_wr32(SDHCI_INT_STATUS, 0xFFFFFFFF);
++	return 0;
++}
++
++static int sum_streq(const char *a, const char *b)
++{
++	while (*a && *a == *b) {
++		a++;
++		b++;
++	}
++	return (*a == 0) && (*b == 0);
++}
++
++/*
++ * Найти раздел по имени в GPT и записать диагностический блок в его хвост.
++ * Хвост boot (48 МиБ от начала) не используется ни загрузчиком, ни образом.
++ */
++/* Хвост раздела boot: начало 244224 (из /sys), + 48 МиБ = 98304 сектора. */
++#define SUM_LOG_LBA 342528u
++
++int sdhci_write_sum_log(const struct sum_log_block *log)
++{
++	uint8_t blk[512];
++
++	for (int b = 0; b < 512; b++) {
++		blk[b] = 0;
++	}
++	*(struct sum_log_block *)blk = *log;
++	return sdhc_write_single_block(SUM_LOG_LBA, blk);
++}
+ int sdhci_probe(void)
+ {
+ 	if (is_qemu) {

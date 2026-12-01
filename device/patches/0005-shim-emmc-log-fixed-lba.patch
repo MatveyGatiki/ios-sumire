@@ -1,0 +1,307 @@
+Патч шима: диагностика записи в eMMC и фиксированный LBA.
+
+Дополняет 0004: вместо поиска раздела через GPT используется точный адрес из системы
+(boot начинается с сектора 244224, лог пишется на 244224 + 98304 = 342528), плюс режим
+SUM_PROBE_TEST — диагностика по времени до выключения телефона.
+
+Применять из корня репозитория Veerhooda/iOS: patch -p1 < 0005-shim-emmc-log-fixed-lba.patch
+diff --git a/shim/main.c b/shim/main.c
+index 5738652..0ebaa81 100644
+--- a/shim/main.c
++++ b/shim/main.c
+@@ -7,7 +7,11 @@
+ #include "loader.h"
+ #include "sdhci.h"
+ 
++#ifndef RAMOOPS_CONSOLE
++/* OnePlus 2 (MSM8994) default. Xperia Z5 (sumire) uses 0x1FE00000:
++ * msm8994-kitakami_common.dtsi, ramoops_region -> android,ramoops-buffer-start. */
+ #define RAMOOPS_CONSOLE	0xac0be000UL
++#endif
+ #define RAMOOPS_SIG	0x43474244U
+ 
+ void *memcpy(void *dest, const void *src, unsigned long n)
+@@ -73,6 +77,29 @@ void ramoops_hex(uint64_t v, int digits)
+ 		ramoops_putc(hex[(v >> (4 * (digits - 1 - i))) & 0xf]);
+ }
+ 
++/*
++ * sumire: диагностический блок в eMMC.
++ *
++ * На Z5 нет pstore и /dev/mem, панель после передачи управления не обновляется,
++ * поэтому единственный способ узнать, как далеко дошёл шим, — записать блок
++ * в хвост раздела boot и прочитать его из TWRP.
++ */
++static struct sum_log_block g_sumlog;
++static int g_sdhci_ready;
++
++static void sum_log_write(uint32_t stage)
++{
++	g_sumlog.magic[0] = 'S'; g_sumlog.magic[1] = 'U'; g_sumlog.magic[2] = 'M';
++	g_sumlog.magic[3] = 'L'; g_sumlog.magic[4] = 'O'; g_sumlog.magic[5] = 'G';
++	g_sumlog.magic[6] = '0'; g_sumlog.magic[7] = '1';
++	g_sumlog.stage = stage;
++	if (!g_sdhci_ready) {
++		sdhci_probe();      /* инициализация карты: без неё запись невозможна */
++		g_sdhci_ready = 1;
++	}
++	sdhci_write_sum_log(&g_sumlog);
++}
++
+ static inline uint32_t get_current_el(void)
+ {
+ 	uint64_t el;
+@@ -145,6 +172,7 @@ void shim_main(uint64_t fdt_addr, uint64_t entry_pc)
+ 	is_qemu = (entry_pc >= 0x40000000UL);
+ 	/* 1. Initialize Ramoops console */
+ 	ramoops_init();
++	con_str("SUM SHIM", "alive");
+ 	ramoops_puts("\n=======================================================\n");
+ 	ramoops_puts("  [ONEPLUS2-SHIM] M2 Bootloader & XNU Stage Active\n");
+ 	ramoops_puts("=======================================================\n");
+@@ -163,6 +191,45 @@ void shim_main(uint64_t fdt_addr, uint64_t entry_pc)
+ 	ramoops_hex(__builtin_bswap32(fdt_magic), 8);
+ 	ramoops_puts("\n");
+ 
++	/* Зеркало на панель: на sumire ramoops иначе не прочитать. */
++	con_hex32("entry", (uint32_t)entry_pc);
++	con_hex32("EL", el);
++	con_hex32("fdt magic", __builtin_bswap32(fdt_magic));
++
++	/* Записываем ранний блок в eMMC: докажет, что шим стартовал. */
++	g_sumlog.entry_pc = (uint32_t)entry_pc;
++	g_sumlog.el = el;
++	g_sumlog.fdt_magic = __builtin_bswap32(fdt_magic);
++	g_sumlog.stage = 0;
++	sum_log_write(1);
++
++#ifdef SUM_PROBE_TEST
++	/*
++	 * Диагностика записи в eMMC по времени сброса:
++	 *   сторожевой таймер 60 с — если шим зависнет, телефон перезагрузится сам;
++	 *   probe + запись вернули 0  -> выключаемся через  6 с;
++	 *   запись вернула ошибку     -> выключаемся через 16 с.
++	 */
++	watchdog_arm(60);
++	int probe_rc = sdhci_probe();
++	int write_rc = -100;
++	if (probe_rc == 0) {
++		g_sumlog.entry_pc = (uint32_t)entry_pc;
++		g_sumlog.el = el;
++		g_sumlog.fdt_magic = __builtin_bswap32(fdt_magic);
++		g_sumlog.stage = 7;
++		g_sumlog.result = (uint32_t)probe_rc;
++		g_sumlog.magic[0] = 'S'; g_sumlog.magic[1] = 'U'; g_sumlog.magic[2] = 'M';
++		g_sumlog.magic[3] = 'L'; g_sumlog.magic[4] = 'O'; g_sumlog.magic[5] = 'G';
++		g_sumlog.magic[6] = '0'; g_sumlog.magic[7] = '1';
++		write_rc = sdhci_write_sum_log(&g_sumlog);
++	}
++	delay_sec(write_rc == 0 ? 6 : 16);
++	reset_to_recovery();
++	for (;;)
++		__asm__ volatile("wfi");
++#endif
++
+ 	/* 2. Check for OP2XNU01 payload in ramdisk */
+ 	uint64_t rd_start = 0, rd_end = 0;
+ 	if (fdt_chosen_u64(fdt_addr, "linux,initrd-start", &rd_start) &&
+@@ -174,6 +241,8 @@ void shim_main(uint64_t fdt_addr, uint64_t entry_pc)
+ 		ramoops_puts(" (Length: ");
+ 		ramoops_hex(rd_end - rd_start, 8);
+ 		ramoops_puts(" bytes)\n");
++		con_hex32("initrd", (uint32_t)rd_start);
++		con_hex32("rd size", (uint32_t)(rd_end - rd_start));
+ 
+ 		const char *magic = (const char *)rd_start;
+ 		if (magic[0] == 'O' && magic[1] == 'P' && magic[2] == '2' &&
+@@ -195,6 +264,12 @@ void shim_main(uint64_t fdt_addr, uint64_t entry_pc)
+ 			sdhci_probe();
+ 
+ 			ramoops_puts("\n[SHIM] Initiating Darwin/XNU payload boot sequence...\n");
++
++			/* Второй блок: адреса ramdisk и факт, что payload найден. */
++			g_sumlog.rd_start = (uint32_t)rd_start;
++			g_sumlog.rd_end = (uint32_t)rd_end;
++			sum_log_write(2);
++
+ 			const char *err = loader_boot(fdt_addr);
+ 			ramoops_puts("\n[SHIM] loader_boot error: ");
+ 			ramoops_puts(err);
+@@ -218,6 +293,8 @@ void shim_main(uint64_t fdt_addr, uint64_t entry_pc)
+ 
+ 	/* 4. Quick delay before safe fast-loop recovery reboot */
+ 	ramoops_puts("\n[SHIM] Fast-loop rebooting directly into TWRP Recovery...\n");
+-	delay_sec(2);
++	delay_sec(5);
++	/* ТЕСТ: выключить телефон записью в PS_HOLD — видимый признак, что код дошёл до конца. */
+ 	reset_to_recovery();
++	for (;;) __asm__ volatile("wfi");
+ }
+diff --git a/shim/sdhci.c b/shim/sdhci.c
+index 8fb691f..b3c8ec2 100644
+--- a/shim/sdhci.c
++++ b/shim/sdhci.c
+@@ -101,6 +101,8 @@
+ #define SDHCI_INT_DATA_END    (1u << 1)
+ #define SDHCI_INT_DATA_AVAIL  (1u << 5)
+ #define SDHCI_INT_ERROR       (1u << 15)
++#define SDHCI_INT_SPACE_AVAIL (1u << 4)
++#define SDHCI_BUFFER_WRITE_EN (1u << 10)
+ 
+ struct gpt_header {
+ 	uint64_t signature;           /* "EFI PART" = 0x5452415020494645 */
+@@ -564,6 +566,125 @@ static int sdhc_read_single_block(uint32_t lba, uint8_t *buf)
+ 	return 0;
+ }
+ 
++/*
++ * sumire: запись одного блока (CMD24). Зеркало sdhc_read_single_block, но
++ * направление данных обратное: заполняем FIFO и ждём завершения передачи.
++ */
++static int sdhc_write_single_block(uint32_t lba, const uint8_t *buf)
++{
++	uint64_t start = get_cntvct();
++	uint64_t ticks = 50000ULL * 192ULL / 10ULL;
++
++	while (sdhc_rd32(SDHCI_PRESENT_STATE) & (SDHCI_CMD_INHIBIT | SDHCI_DATA_INHIBIT)) {
++		if (get_cntvct() - start >= ticks) {
++			sdhc_wr8(SDHCI_SOFTWARE_RESET, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
++			return -1;
++		}
++		__asm__ volatile("isb");
++	}
++
++	sdhc_wr32(SDHCI_INT_STATUS, 0xFFFFFFFF);
++	sdhc_wr16(SDHCI_BLOCK_SIZE, 512);
++	sdhc_wr16(SDHCI_BLOCK_COUNT, 1);
++	sdhc_wr32(SDHCI_ARGUMENT, lba);
++	sdhc_wr16(SDHCI_TRANSFER_MODE, SDHCI_TRNS_BLK_CNT_EN); /* запись: без SDHCI_TRNS_READ */
++
++	uint16_t cmd_flags = SDHCI_CMD_DATA_PRESENT | SDHCI_CMD_INDEX_CHECK |
++			     SDHCI_CMD_CRC_CHECK | SDHCI_CMD_RESP_SHORT;
++	sdhc_wr16(SDHCI_COMMAND, (24 << 8) | cmd_flags);
++
++	start = get_cntvct();
++	ticks = 100000ULL * 192ULL / 10ULL;
++	uint32_t is = 0;
++	while (get_cntvct() - start < ticks) {
++		is = sdhc_rd32(SDHCI_INT_STATUS);
++		if (is & (SDHCI_INT_RESPONSE | SDHCI_INT_ERROR)) {
++			break;
++		}
++		__asm__ volatile("isb");
++	}
++	if (is & SDHCI_INT_ERROR) {
++		sdhc_wr32(SDHCI_INT_STATUS, is);
++		sdhc_wr8(SDHCI_SOFTWARE_RESET, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
++		return -2;
++	}
++	if (!(is & SDHCI_INT_RESPONSE)) {
++		sdhc_wr8(SDHCI_SOFTWARE_RESET, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
++		return -3;
++	}
++	sdhc_wr32(SDHCI_INT_STATUS, SDHCI_INT_RESPONSE);
++
++	/* ждём готовности буфера к записи */
++	start = get_cntvct();
++	ticks = 200000ULL * 192ULL / 10ULL;
++	int ready = 0;
++	while (get_cntvct() - start < ticks) {
++		is = sdhc_rd32(SDHCI_INT_STATUS);
++		if (is & SDHCI_INT_ERROR) {
++			break;
++		}
++		if ((is & SDHCI_INT_SPACE_AVAIL) ||
++		    (sdhc_rd32(SDHCI_PRESENT_STATE) & SDHCI_BUFFER_WRITE_EN)) {
++			ready = 1;
++			break;
++		}
++		__asm__ volatile("isb");
++	}
++	if (!ready || (is & SDHCI_INT_ERROR)) {
++		sdhc_wr8(SDHCI_SOFTWARE_RESET, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
++		return -4;
++	}
++	sdhc_wr32(SDHCI_INT_STATUS, SDHCI_INT_SPACE_AVAIL);
++
++	const uint32_t *p = (const uint32_t *)buf;
++	for (int i = 0; i < 128; i++) {
++		sdhc_wr32(SDHCI_BUFFER, p[i]);
++	}
++
++	start = get_cntvct();
++	ticks = 200000ULL * 192ULL / 10ULL;
++	while (get_cntvct() - start < ticks) {
++		is = sdhc_rd32(SDHCI_INT_STATUS);
++		if (is & (SDHCI_INT_DATA_END | SDHCI_INT_ERROR)) {
++			break;
++		}
++		__asm__ volatile("isb");
++	}
++	if (is & SDHCI_INT_ERROR) {
++		sdhc_wr32(SDHCI_INT_STATUS, is);
++		sdhc_wr8(SDHCI_SOFTWARE_RESET, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
++		return -5;
++	}
++	sdhc_wr32(SDHCI_INT_STATUS, 0xFFFFFFFF);
++	return 0;
++}
++
++static int sum_streq(const char *a, const char *b)
++{
++	while (*a && *a == *b) {
++		a++;
++		b++;
++	}
++	return (*a == 0) && (*b == 0);
++}
++
++/*
++ * Найти раздел по имени в GPT и записать диагностический блок в его хвост.
++ * Хвост boot (48 МиБ от начала) не используется ни загрузчиком, ни образом.
++ */
++/* Хвост раздела boot: начало 244224 (из /sys), + 48 МиБ = 98304 сектора. */
++#define SUM_LOG_LBA 342528u
++
++int sdhci_write_sum_log(const struct sum_log_block *log)
++{
++	uint8_t blk[512];
++
++	for (int b = 0; b < 512; b++) {
++		blk[b] = 0;
++	}
++	*(struct sum_log_block *)blk = *log;
++	return sdhc_write_single_block(SUM_LOG_LBA, blk);
++}
+ int sdhci_probe(void)
+ {
+ 	if (is_qemu) {
+diff --git a/shim/sdhci.h b/shim/sdhci.h
+index fe65626..77c4643 100644
+--- a/shim/sdhci.h
++++ b/shim/sdhci.h
+@@ -13,3 +13,24 @@ void ramoops_hex(uint64_t v, int digits);
+ 
+ /* Probe SDHCI host controller 1 and read partition table */
+ int sdhci_probe(void);
++
++/*
++ * sumire: запись диагностического блока в хвост раздела boot.
++ *
++ * Зачем: на Z5 нет ни pstore, ни /dev/mem, а панель после передачи управления
++ * не обновляется — прочитать лог шима больше неоткуда. Блок пишется в неиспользуемый
++ * хвост раздела boot (48 МиБ от его начала) и снимается из TWRP через dd.
++ */
++struct sum_log_block {
++	char     magic[8];   /* "SUMLOG01" */
++	uint32_t entry_pc;
++	uint32_t el;
++	uint32_t fdt_magic;
++	uint32_t rd_start;
++	uint32_t rd_end;
++	uint32_t stage;      /* 1 = шим стартовал, 2 = payload найден, 3 = сегменты скопированы */
++	uint32_t result;     /* 0 = успех, иначе код ошибки loader_boot */
++};
++
++int sdhci_write_sum_log(const struct sum_log_block *log);
++

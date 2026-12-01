@@ -1,0 +1,12 @@
+[package]
+name = "sumdtb"
+version = "0.1.0"
+edition = "2021"
+description = "Append a minimal valid FDT to the sumire shim image (Sony LK refuses images without a DTB)"
+license = "MIT"
+
+[[bin]]
+name = "sumdtb"
+path = "src/main.rs"
+
+[dependencies]

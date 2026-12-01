@@ -303,8 +303,10 @@ fn cmd_pack(rest: &[String]) -> Result<(), String> {
     put(&mut header, 28, base.wrapping_add(SUM_SECOND_OFFSET));
     put(&mut header, 32, tags_addr);
     put(&mut header, 36, page as u32);
-    put(&mut header, 40, 0); // header version 0
-    put(&mut header, 44, 0); // os version
+    // 0x28: on Qualcomm boot images of this era (msm8994 / Android 5-7) this field is
+    // dt_size, not header_version — Little Kernel refuses with "dtb not found" when it is 0.
+    put(&mut header, 40, dtb.len() as u32);
+    put(&mut header, 44, 0); // 0x2C: unused on these images
     header[48..48 + name.len()].copy_from_slice(name.as_bytes());
     header[64..64 + cmdline.len()].copy_from_slice(cmdline.as_bytes());
     header[576..608].copy_from_slice(&id);

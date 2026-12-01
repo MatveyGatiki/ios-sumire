@@ -1,0 +1,12 @@
+[package]
+name = "sumelf"
+version = "0.1.0"
+edition = "2021"
+description = "Build a Sony msm8994 boot ELF image (kernel + ramdisk + dtb segments) for the sumire shim"
+license = "MIT"
+
+[[bin]]
+name = "sumelf"
+path = "src/main.rs"
+
+[dependencies]

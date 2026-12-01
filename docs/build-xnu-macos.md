@@ -57,3 +57,47 @@ XNU 4903 реально собирается на **clang 10** (Xcode 10.3 / CLT
    `swscan.apple.com` (продукт `061-26573-A`), но `Payload` внутри — **pbzx**, его надо распаковывать
    отдельным декодером; либо скачать `.dmg` с developer.apple.com (нужен Apple ID).
 2. Продолжать патчить сборку под clang 15: чинить `genoffsets` и ассемблерные макросы.
+
+## РАБОЧИЙ РЕЦЕПТ (2026-12-01): ядро собрано
+
+Получен `kernel.development.msm8994` (11 119 472 байта) в VM (macOS 13.7.8, x86_64).
+
+### Что понадобилось
+
+1. **Старый тулчейн**: Command Line Tools (macOS 10.14) for Xcode 10.2, `.dmg` с developer.apple.com.
+   Распакован без установки:
+   - `Payload` в пакете — формат **pbzx**; распакован скриптом на Python (см. `docs/build-xnu-macos.md`, раздел про pbzx);
+   - из него получены `.../CommandLineTools/usr/bin/clang` — **Apple LLVM 10.0.1 (clang-1001.0.46.3)**;
+   - из `CLTools_SDK_macOS1014.pkg` — **SDK 10.14**.
+
+2. **Шимы** (в `~/bin` и `~/libexec`): `migcom`, собранный из `bootstrap_cmds`, и заглушки
+   `ctfconvert`/`ctfmerge`/`kextsymboltool`; подменённый `xcrun`, который отдаёт их на `-find`.
+
+3. **Переменные окружения**, без которых сборка не идёт:
+   ```
+   SDKROOT=<путь к MacOSX.sdk из CLT 10.2>
+   SDKVERSION=10.14
+   HOST_OS_VERSION=10.14
+   HOST_SDKROOT=$SDKROOT
+   ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64
+   PATH=<CLT10>/usr/bin:$HOME/bin:$PATH
+   ```
+
+### Команда
+
+```sh
+make SDKROOT="$SDK" SDKVERSION=10.14 HOST_OS_VERSION=10.14 HOST_SDKROOT="$SDK" \
+     ARCH_CONFIGS=ARM64 KERNEL_CONFIGS=DEVELOPMENT MACHINE_CONFIGS=MSM8994
+```
+
+### Результат
+
+- `BUILD/obj/DEVELOPMENT_ARM64_MSM8994/kernel.development.msm8994` — 11 119 472 байта;
+- `.unstripped` — 13 373 380 байт;
+- последний шаг (упаковка `.a` с CTF) был убит сигналом 9 (похоже, нехватка памяти), но **сам бинарник ядра готов**;
+  при необходимости достаточно повторить `make` с меньшей параллельностью или дать VM больше RAM.
+
+### Что дальше
+
+Ядро — ещё не payload для шима. Шиму нужен формат `OP2XNU01` (заголовок + сегменты + Apple Device Tree),
+который база собирает своими инструментами из репозитория `Veerhooda/iOS`; их и нужно приспособить под `sumire`.

@@ -21,8 +21,8 @@ import adt  # noqa: E402
 # Live FDT / iomem: low bank carve-outs end at 0x10200000.
 # High bank has Ramoops at 0xac000000.
 # Usable continuous DRAM: 0x10200000 to 0xabffffff (~2.44 GiB).
-PHYS_BASE = 0x20200000   # sumire: выше ramoops (0x1FE00000 + 2 МБ)
-MEM_SIZE  = 0x9fe00000   # sumire: 0x20200000 .. 0xC0000000 (3 ГБ DRAM)
+PHYS_BASE = 0x80000000   # sumire: непрерывный блок System RAM 0x80000000-0xDFFFFFFF (/proc/iomem)
+MEM_SIZE  = 0x60000000   # sumire: 1.5 ГиБ до 0xE0000000
 
 # Panic log buffer: 1 MiB carved off the top of DRAM
 PANIC_LOG_SIZE = 0x100000

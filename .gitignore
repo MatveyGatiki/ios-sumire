@@ -25,3 +25,4 @@ research/
 *.key
 *.token
 TRACKER_QUEUE.md
+_env-report.txt

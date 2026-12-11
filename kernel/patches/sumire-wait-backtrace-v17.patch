@@ -1,0 +1,52 @@
+--- OP2Metal.m	2026-12-11 11:50:15.799187800 +0300
++++ OP2Metal.v17.m	2026-12-11 11:50:55.635208900 +0300
+@@ -57,6 +57,8 @@
+ 
+ static void kernelLog(const char *line);
+ 
++#include <execinfo.h>   /* V17: userspace backtrace of a slow commit+wait */
++
+ /*
+  * G5a trace: every line goes to the kernel log (OP2GPU kOP2Log -> ramoops; NSLog never reaches it), as
+  * "M <process>: <message>". Deduplicated per process on the message with its digits dropped (pointers,
+@@ -2622,6 +2624,31 @@
+ }
+ 
+ /*
++ * V17: a slow commit+wait means CoreAnimation render thread is blocked above us. The kernel stack says
++ * nothing about that - the thread sits in userspace - so record its own backtrace here, once per 2 s.
++ * Diagnostic only: backtrace() may allocate, so a hang right after this line is caused by the sampler.
++ */
++static void
++sumireWaitBacktrace(double ms)
++{
++	static uint64_t lastAt;
++	uint64_t now = mach_absolute_time();
++	if (lastAt && now - lastAt < 2 * 19200000ull)
++		return;
++	lastAt = now;
++	void *frames[24];
++	int n = backtrace(frames, sizeof(frames) / sizeof(frames[0]));
++	char line[128];
++	snprintf(line, sizeof(line), "V17 bt begin commit=%u ms=%.0f n=%d", gStat.commits, ms, n);
++	kernelLog(line);
++	for (int i = 0; i < n; i++) {
++		snprintf(line, sizeof(line), "V17 bt %d %p", i, frames[i]);
++		kernelLog(line);
++	}
++	kernelLog("V17 bt end");
++}
++
++/*
+  * A command buffer with GPU work: flush, then wait for the GPU before the buffer reports completed (its
+  * handlers run after this, and CA reuses the surfaces and buffers they release). Synchronous on purpose for
+  * the first milestone; the wait time is what the stats line reports.
+@@ -2640,6 +2667,8 @@
+ 	sumireTiming(SumireWait, submittedAt, finishedAt);
+ 	busyEnd();
+ 	double ms = msSince(t0);
++	if (ms > 50.0)
++		sumireWaitBacktrace(ms);
+ 	gStat.commits++;
+ 	gCommitsSeen = gStat.commits;
+ 	gFrameGen++;

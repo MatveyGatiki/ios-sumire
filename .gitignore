@@ -26,3 +26,4 @@ research/
 *.token
 TRACKER_QUEUE.md
 _env-report.txt
+cli.mjs

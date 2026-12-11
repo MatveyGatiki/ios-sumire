@@ -1,0 +1,45 @@
+--- a/iokit/Kernel/arm/OP2I2C.cpp
++++ b/iokit/Kernel/arm/OP2I2C.cpp
+@@ -1005,25 +1005,24 @@
+ 			// Sony DTB maps ClearPad touch_vdd to PM8994 L22.
+ 			const uint32_t loadKey = 0x0000616du; // "ma"
+ 			const uint32_t loadMilliamps = 15;
+-			const bool acknowledged = op2_rpm_request(OP2_RPM_SET_ACTIVE,
+-			    OP2_RPM_RSC_LDOA, 22, &loadKey, &loadMilliamps, 1);
++			bool acknowledged;
++			if (probe == 2) {
++				const uint32_t keys[] = {OP2_RPM_KEY_UV, loadKey, OP2_RPM_KEY_SWEN};
++				const uint32_t values[] = {3000000, loadMilliamps, 1};
++				acknowledged = op2_rpm_request(OP2_RPM_SET_ACTIVE, OP2_RPM_RSC_LDOA,
++				    22, keys, values, 3);
++				IOSleep(10);
++				bool valid = clearpad_rails("after-full-vote", l22, s4);
++				bool matches = valid && l22[0] == 4 && l22[1] == 0x19 &&
++				    (l22[6] & 0x80) && (s4[6] & 0x80);
++				IOLog("Sumire ClearPad: L22 full vote ack=%u readback=%u matches_android=%u\n",
++				    unsigned(acknowledged), unsigned(valid), unsigned(matches));
++			} else {
++				acknowledged = op2_rpm_request(OP2_RPM_SET_ACTIVE, OP2_RPM_RSC_LDOA,
++				    22, &loadKey, &loadMilliamps, 1);
++				if (acknowledged) IOSleep(10);
++			}
+ 			setProperty("ClearPadLoadVoteAck", acknowledged ? 1u : 0u, 32);
+-			if (acknowledged)
+-				IOSleep(10);
+-            if (probe == 2) {
+-                bool valid = clearpad_rails("after-load", l22, s4);
+-                // Match the awake E6683 voltage selection before asking the RPM owner
+-                // for the analog supply. S4 is shared and is only observed.
+-                if (valid && acknowledged && l22[0] == 4 && l22[1] == 0x19 &&
+-                    !(l22[6] & 0x80) && (s4[6] & 0x80)) {
+-                    const uint32_t enableKey = 0x6e657773, enableValue = 1;
+-                    bool ack = op2_rpm_request(OP2_RPM_SET_ACTIVE, OP2_RPM_RSC_LDOA,
+-                        22, &enableKey, &enableValue, 1);
+-                    IOSleep(10);
+-                    IOLog("Sumire ClearPad: L22 enable vote ack=%u\n", unsigned(ack));
+-                    clearpad_rails("after-enable", l22, s4);
+-                }
+-            }
+ 			/* Sony pinctrl drives GPIO109 high during reset and low when active. */
+ 			constexpr uint32_t resetCfg = OP2_TLMM_CFG(109);
+ 			constexpr uint32_t resetIo = OP2_TLMM_INOUT(109);

@@ -1,0 +1,59 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -241,6 +241,36 @@
+ 	static dispatch_once_t once;
+ 	dispatch_once(&once, ^{ mtlOpen(); });
+ 	return gMtl;
++}
++
++/* Absolute mach ticks use the same clock as the framebuffer sampler.
++ * Sum completed calls, including fast waits. A slow call also gets its own span. */
++enum SumireStage { SumirePipeline, SumireSubmit, SumireWait };
++static void
++sumireTiming(enum SumireStage stage, uint64_t begin, uint64_t end)
++{
++    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++    static uint64_t window, ticks[3];
++    static unsigned calls[3];
++    char summary[128] = {0};
++    pthread_mutex_lock(&lock);
++    if (!window) window = begin;
++    ticks[stage] += end - begin;
++    ++calls[stage];
++    if (end >= window && end - window >= 19200000) {
++        snprintf(summary, sizeof(summary), "V16 t=%llu:%llu p=%u/%llu s=%u/%llu w=%u/%llu",
++            window, end, calls[0], ticks[0]/19200, calls[1], ticks[1]/19200, calls[2], ticks[2]/19200);
++        memset(calls, 0, sizeof(calls));
++        memset(ticks, 0, sizeof(ticks));
++        window = end;
++    }
++    pthread_mutex_unlock(&lock);
++    if (summary[0]) kernelLog(summary);
++    if (end - begin >= 9600000) {
++        char line[100];
++        snprintf(line, sizeof(line), "V16 span %c %llu %llu", "psw"[stage], begin, end);
++        kernelLog(line);
++    }
+ }
+ 
+ static double
+@@ -2044,6 +2074,7 @@
+ 	uint64_t t0 = mach_absolute_time();
+ 	busyBegin("pipeline_new");
+ 	p->gpu = M.pipeline_new(dev, d);
++	sumireTiming(SumirePipeline, t0, mach_absolute_time());
+ 	busyEnd();
+ 	gLastPipelineAt = mach_absolute_time();
+ 	double ms = msSince(t0);
+@@ -2602,7 +2633,11 @@
+ 	uint64_t t0 = mach_absolute_time();
+ 	busyBegin("commit + wait");
+ 	uint64_t fence = M.commit(gMtl);
++	uint64_t submittedAt = mach_absolute_time();
+ 	BOOL done = M.wait(gMtl, fence, 2000000000ull);
++	uint64_t finishedAt = mach_absolute_time();
++	sumireTiming(SumireSubmit, t0, submittedAt);
++	sumireTiming(SumireWait, submittedAt, finishedAt);
+ 	busyEnd();
+ 	double ms = msSince(t0);
+ 	gStat.commits++;

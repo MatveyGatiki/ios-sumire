@@ -1,0 +1,153 @@
+--- a/iokit/Kernel/arm/OP2Battery.cpp
++++ b/iokit/Kernel/arm/OP2Battery.cpp
+@@ -78,6 +78,7 @@
+ 
+ extern "C" void op2_home_button_post(uint32_t down);
+ extern "C" bool sumire_power_button_post(bool down);
++extern "C" bool sumire_volume_button_post(bool increase, bool down);
+ extern "C" bool op2_fb_is_power_off(void);
+ 
+ extern "C" bool sumire_touch_read_rails(uint8_t *l22, uint8_t *s4);
+@@ -104,6 +105,12 @@
+     bool fCameraInitialized, fCameraDown, fCameraSample;
+     bool fPowerInitialized, fPowerSample, fPowerDown, fPowerReported;
+     void pollPowerButton();
++    struct VolumeKey {
++        bool usable, initialized, sample, down, posted;
++    };
++    VolumeKey fVolume[2];
++    bool configureVolumeKey(uint16_t base);
++    void pollVolumeKeys();
+     void updatePanelLight(bool off);
+     bool fPanelLightDisabled;
+     bool fPanelVerify;
+@@ -156,6 +163,7 @@
+     fPanelRetryTicks = 0;
+     fPowerInitialized = fPowerSample = fPowerDown = fPowerReported = false;
+ 	fRunning = false;
++    bzero(fVolume, sizeof(fVolume));
+ 	fReal = false;
+ 	fLastMode = -1;
+ 	memset(fLastRegs, 0xFF, sizeof(fLastRegs));
+@@ -618,6 +626,65 @@
+     IOLog("Sumire WLED: transition to %s unconfirmed\n", off ? "off" : "on");
+ }
+ 
++bool
++OP2Battery::configureVolumeKey(uint16_t base)
++{
++    // PM8994 SID 0 only. The same offsets on PMI8994 control other hardware.
++    uint8_t id[2], regs[7];
++    if (!spmiRead(0, base + 4, id, 2) || id[0] != 0x10 ||
++        !spmiRead(0, base + 0x40, regs, sizeof(regs)) || regs[0] != 0 ||
++        (regs[6] != 0 && regs[6] != 0x80)) {
++        IOLog("Sumire volume: GPIO base=%04x input unavailable\n", base);
++        return false;
++    }
++    const unsigned offsets[] = {1, 2, 6};
++    const uint8_t wanted[] = {2, 0, 0x80}; // S4, pull-up, enabled input
++    unsigned changed = 0;
++    for (unsigned i = 0; i < 3; ++i) {
++        unsigned off = offsets[i];
++        if (regs[off] == wanted[i]) continue;
++        changed |= 1u << i;
++        uint8_t observed = 0;
++        if (!spmiWrite(0, base + 0x40 + off, &wanted[i], 1) ||
++            !spmiRead(0, base + 0x40 + off, &observed, 1) || observed != wanted[i]) {
++            for (int j = i; j >= 0; --j)
++                if (changed & (1u << j))
++                    spmiWrite(0, base + 0x40 + offsets[j], &regs[offsets[j]], 1);
++            IOLog("Sumire volume: base=%04x setup failed offset=%u\n", base, off);
++            return false;
++        }
++    }
++    return true;
++}
++
++void
++OP2Battery::pollVolumeKeys()
++{
++    for (unsigned i = 0; i < 2; ++i) {
++        uint16_t base = i ? 0xc200 : 0xc100;
++        VolumeKey &key = fVolume[i];
++        if (!fCameraPolls) key.usable = configureVolumeKey(base);
++        if (!key.usable) continue;
++        uint8_t status = 0;
++        if (!spmiRead(0, base + 8, &status, 1)) {
++            key.sample = key.down;
++            continue;
++        }
++        bool down = !(status & 1);
++        if (!key.initialized) {
++            key.initialized = true;
++            key.down = down;
++            IOLog("Sumire volume: GPIO%u initial=%02x\n", i + 2, status);
++        } else if (down == key.sample && down != key.down) {
++            if ((!down && !key.posted) || sumire_volume_button_post(i != 0, down)) {
++                key.down = down;
++                key.posted = down;
++            }
++        }
++        key.sample = down;
++    }
++}
++
+ void
+ OP2Battery::pollPowerButton()
+ {
+@@ -652,6 +719,7 @@
+     OP2Battery *self = OSDynamicCast(OP2Battery, owner);
+     if (!self || !self->fRunning)
+         return;
++    self->pollVolumeKeys();
+     if (self->fCameraPolls++ == 0) {
+         // Only change the known PM8994 GPIO4 digital-input configuration.
+         uint8_t type, subtype, mode, enable, vin, pull;
+--- a/iokit/Kernel/arm/OP2Digitizer.cpp
++++ b/iokit/Kernel/arm/OP2Digitizer.cpp
+@@ -222,6 +222,13 @@
+ extern "C" bool sumire_power_button_post(bool down)
+ {
+     return gOP2Buttons && gOP2Buttons->hasNotificationPort() && gOP2Buttons->key(0x0030, down);
++}
++
++extern "C" bool sumire_volume_button_post(bool increase, bool down);
++extern "C" bool sumire_volume_button_post(bool increase, bool down)
++{
++    return gOP2Buttons && gOP2Buttons->hasNotificationPort() &&
++        gOP2Buttons->key(increase ? 0xe9 : 0xea, down);
+ }
+ 
+ class OP2ButtonsUserClient : public IOUserClient {
+@@ -1300,7 +1307,7 @@
+ 	case 14: /* kIOHIDLibUserClientGetElementCount */
+         if (!arguments->scalarOutput || arguments->scalarOutputCount < 2)
+             return kIOReturnBadArgument;
+-        arguments->scalarOutput[0] = 2; /* Consumer Menu and Power */
++        arguments->scalarOutput[0] = 4; /* Consumer Menu, Power, Volume Up and Down */
+         arguments->scalarOutput[1] = 1;
+         arguments->scalarOutputCount = 2;
+         return kIOReturnSuccess;
+@@ -1308,7 +1315,8 @@
+     case 15: { /* kIOHIDLibUserClientGetElements */
+         bool report = arguments->scalarInputCount && arguments->scalarInput &&
+                       arguments->scalarInput[0] != 0;
+-        unsigned count = report ? 1 : 2;
++        const uint16_t usages[] = {0x40, 0x30, 0xe9, 0xea};
++        unsigned count = report ? 1 : sizeof(usages) / sizeof(usages[0]);
+         size_t bytes = count * sizeof(IOHIDElementStruct);
+         if (!arguments->structureOutput || arguments->structureOutputSize < bytes)
+             return kIOReturnBadArgument;
+@@ -1316,10 +1324,10 @@
+         bzero(elements, bytes);
+         for (unsigned i = 0; i < count; ++i) {
+             IOHIDElementStruct &elem = elements[i];
+-            elem.cookieMin = elem.cookieMax = report ? 3 : i + 1;
++            elem.cookieMin = elem.cookieMax = report ? 3 : (i < 2 ? i + 1 : i + 2);
+             elem.type = report ? 1 : 2;
+             elem.usagePage = 0x0c;
+-            elem.usageMin = elem.usageMax = i == 0 ? 0x40 : 0x30;
++            elem.usageMin = elem.usageMax = usages[i];
+             elem.max = elem.scaledMax = 1;
+             elem.size = elem.reportSize = 8;
+             elem.reportCount = 1;

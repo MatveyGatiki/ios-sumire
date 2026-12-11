@@ -1,0 +1,164 @@
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -1980,6 +1980,10 @@
+ int sumire_service_trace;
+ static thread_call_t sumire_stall_call;
+ static unsigned sumire_stall_sequence;
++static thread_call_t sumire_volume_call;
++static uint64_t sumire_volume_start;
++static unsigned sumire_volume_step;
++uint64_t sumire_volume_trigger(void);
+ void sumire_ui_stall_request(void);
+ 
+ static int
+@@ -1989,7 +1993,9 @@
+ 	int pid = proc_pid(process);
+ 	proc_name(pid, name, sizeof(name));
+ 	if (context && strcmp(name, "SpringBoard") && strcmp(name, "backboardd") &&
+-        strcmp(name, "Preferences")) return PROC_RETURNED;
++        strcmp(name, "Preferences") &&
++        (context != &sumire_volume_step || (strcmp(name, "mediaserverd") &&
++        strcmp(name, "mediaremoted") && strcmp(name, "audiomxd")))) return PROC_RETURNED;
+     if (context || !strcmp(name, "SpringBoard") || !strcmp(name, "backboardd") ||
+ 	    !strcmp(name, "profiled") || !strcmp(name, "securityd") ||
+ 	    !strcmp(name, "logd") || !strcmp(name, "accountsd") ||
+@@ -2017,6 +2023,37 @@
+     if (call) thread_call_enter(call);
+ }
+ 
++// Run independently of display vsync; a stalled framebuffer must not stop sampling.
++static void
++sumire_volume_sample(__unused thread_call_param_t a, __unused thread_call_param_t b)
++{
++    static const unsigned seconds[] = {0, 4, 20, 60, 120, 150};
++    uint64_t start = __atomic_load_n(&sumire_volume_start, __ATOMIC_ACQUIRE);
++    unsigned step = sumire_volume_step;
++    printf("Sumire volume stacks begin t=%llu ms planned=%u\n",
++        (mach_absolute_time() - start) / 19200, seconds[step]);
++    proc_iterate(PROC_ALLPROCLIST, sumire_stack_sample, &sumire_volume_step, NULL, NULL);
++    printf("Sumire volume stacks end t=%llu ms\n", (mach_absolute_time() - start) / 19200);
++    if (++step < sizeof(seconds) / sizeof(seconds[0])) {
++        sumire_volume_step = step;
++        thread_call_enter_delayed(sumire_volume_call, start + (uint64_t)seconds[step] * 19200000);
++    } else {
++        sumire_volume_step = 0;
++        __atomic_store_n(&sumire_volume_start, 0, __ATOMIC_RELEASE);
++    }
++}
++
++uint64_t
++sumire_volume_trigger(void)
++{
++    thread_call_t call = __atomic_load_n(&sumire_volume_call, __ATOMIC_ACQUIRE);
++    uint64_t start = mach_absolute_time(), expected = 0;
++    if (!call || !__atomic_compare_exchange_n(&sumire_volume_start, &expected, start,
++        false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;
++    thread_call_enter(call);
++    return start;
++}
++
+ static void __attribute__((noreturn))
+ sumire_stack_thread(__unused void *context, __unused wait_result_t result)
+ {
+@@ -2036,6 +2073,12 @@
+ 	thread_t thread;
+ 	PE_parse_boot_argn("sumire_ipc", &sumire_service_trace, sizeof(sumire_service_trace));
+ 	PE_parse_boot_argn("sumire_stack", &enabled, sizeof(enabled));
++    if (enabled == 3) {
++        thread_call_t call = thread_call_allocate_with_options(sumire_volume_sample,
++            NULL, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
++        __atomic_store_n(&sumire_volume_call, call, __ATOMIC_RELEASE);
++        printf("Sumire volume sampler ready=%d\n", call != NULL);
++    }
+     if (enabled == 2) {
+         thread_call_t call = thread_call_allocate_with_options(sumire_ui_stall_sample,
+             NULL, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
+--- a/iokit/Kernel/arm/OP2Digitizer.cpp
++++ b/iokit/Kernel/arm/OP2Digitizer.cpp
+@@ -225,10 +225,24 @@
+ }
+ 
+ extern "C" bool sumire_volume_button_post(bool increase, bool down);
++#if defined(ARM64_BOARD_SUMIRE)
++extern "C" uint64_t sumire_volume_trigger(void);
++extern "C" void sumire_fb_volume_window(uint64_t start);
++#endif
+ extern "C" bool sumire_volume_button_post(bool increase, bool down)
+ {
+-    return gOP2Buttons && gOP2Buttons->hasNotificationPort() &&
++    bool sent = gOP2Buttons && gOP2Buttons->hasNotificationPort() &&
+         gOP2Buttons->key(increase ? 0xe9 : 0xea, down);
++#if defined(ARM64_BOARD_SUMIRE)
++    if (sent && down) {
++        uint64_t start = sumire_volume_trigger();
++        if (start) {
++            sumire_fb_volume_window(start);
++            IOLog("Sumire volume capture: usage=%x start=%llu\n", increase ? 0xe9 : 0xea, start);
++        }
++    }
++#endif
++    return sent;
+ }
+ 
+ class OP2ButtonsUserClient : public IOUserClient {
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -251,7 +251,8 @@
+ 	bool          fConsolePaused;
+ 	uint8_t       fPresentRecord[OP2_FB_SWAP_REC_SIZE]; /* workloop-only */
+ 	uint8_t       fPending[OP2_FB_SWAP_REC_SIZE];     /* latest swap, not yet shown */
+-	uint64_t fGestureLastInput, fGestureStart, fGesturePresents, fGestureKicks;
++	uint64_t fVolumeWindowStart;
++    uint64_t fGestureLastInput, fGestureStart, fGesturePresents, fGestureKicks;
+     unsigned fGestureEvents, fGestureSwaps;
+     bool          fDirty;
+ 	uint32_t      fFlushTicks;      /* vsync ticks between panel copies */
+@@ -957,6 +958,16 @@
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
+ extern "C" void sumire_ui_stall_request(void);
++extern "C" void sumire_fb_volume_window(uint64_t start);
++void sumire_fb_volume_window(uint64_t start)
++{
++    AppleCLCD *fb = op2_fb_instance;
++    if (!fb || !fb->fLock) return;
++    IOLockLock(fb->fLock);
++    fb->fVolumeWindowStart = start;
++    if (!fb->fGestureLastInput) fb->fGestureLastInput = start;
++    IOLockUnlock(fb->fLock);
++}
+ #endif
+ extern "C" void sumire_fb_note_input(void);
+ void sumire_fb_note_input(void)
+@@ -1037,6 +1048,11 @@
+     uint64_t elapsed = 0, presents = 0, kicks = 0;
+     unsigned inputs = 0, swaps = 0;
+     bool displayOff = fb->fPowerOff;
++    uint64_t volumeAge = 0;
++    if (fb->fVolumeWindowStart && now >= fb->fVolumeWindowStart) {
++        volumeAge = now - fb->fVolumeWindowStart;
++        if (volumeAge > 155 * second) fb->fVolumeWindowStart = 0;
++    }
+     if (fb->fGestureLastInput) {
+         if (!fb->fGestureStart) {
+             fb->fGestureStart = now;
+@@ -1052,7 +1068,7 @@
+             fb->fGesturePresents = op2_fb_present_count;
+             fb->fGestureKicks = op2_fb_kick_count;
+             fb->fGestureStart = now;
+-            if (now >= fb->fGestureLastInput && now - fb->fGestureLastInput >= 3 * second)
++            if (!fb->fVolumeWindowStart && now >= fb->fGestureLastInput && now - fb->fGestureLastInput >= 3 * second)
+                 fb->fGestureStart = fb->fGestureLastInput = 0;
+         }
+     }
+@@ -1071,8 +1087,8 @@
+     }
+ #endif
+     if (elapsed)
+-        IOLog("Sumire UI interval: ms=%llu input=%u submitted=%u present=%llu kicks=%llu off=%u\n",
+-            elapsed / 19200, inputs, swaps, presents, kicks, unsigned(displayOff));
++        IOLog("Sumire UI interval: ms=%llu input=%u submitted=%u present=%llu kicks=%llu off=%u volume_ms=%llu\n",
++            elapsed / 19200, inputs, swaps, presents, kicks, unsigned(displayOff), volumeAge / 19200);
+     if (flush) {
+ 		fb->presentPending();   /* safety net; SwapEnd normally presents at once */
+ 	}

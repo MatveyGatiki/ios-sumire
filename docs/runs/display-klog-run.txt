@@ -1,0 +1,3 @@
+display
+KLOG_DISPLAY_LINES=0
+sumire> 

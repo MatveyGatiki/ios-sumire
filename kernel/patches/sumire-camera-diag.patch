@@ -1,0 +1,148 @@
+--- a/iokit/Kernel/arm/OP2Battery.cpp
++++ b/iokit/Kernel/arm/OP2Battery.cpp
+@@ -76,6 +76,8 @@
+ #define OP2_USB_INPUT_STS           0x130Du
+ #define OP2_USB_RT_STS              0x1310u
+ 
++extern "C" void op2_home_button_post(uint32_t down);
++
+ class OP2Battery : public IOPMPowerSource {
+ 	OSDeclareDefaultStructors(OP2Battery);
+ 
+@@ -91,6 +93,11 @@
+ 	IOWorkLoop         *fLoop;
+ 	IOTimerEventSource *fTimer;
+ 	bool                fTimerAdded;
++    IOTimerEventSource *fCameraTimer;
++    uint32_t fCameraPolls, fCameraErrors;
++    int fLastFocus;
++    bool fCameraInitialized, fCameraDown, fCameraSample;
++    static void cameraTick(OSObject *, IOTimerEventSource *);
+ 	bool                fRunning;
+ 	bool                fReal;
+ 	int                 fLastMode;
+@@ -129,6 +136,10 @@
+ 	fLoop = NULL;
+ 	fTimer = NULL;
+ 	fTimerAdded = false;
++    fCameraTimer = NULL;
++    fCameraPolls = fCameraErrors = 0;
++    fLastFocus = -1;
++    fCameraInitialized = fCameraDown = fCameraSample = false;
+ 	fRunning = false;
+ 	fReal = false;
+ 	fLastMode = -1;
+@@ -154,6 +165,7 @@
+ void
+ OP2Battery::free(void)
+ {
++	OSSafeReleaseNULL(fCameraTimer);
+ 	OSSafeReleaseNULL(fTimer);
+ 	OSSafeReleaseNULL(fLoop);
+ 	if (fSpmiLock) {
+@@ -539,6 +551,57 @@
+ 		self->poll();
+ 		sender->setTimeoutMS(30000);
+ 	}
++}
++
++void
++OP2Battery::cameraTick(OSObject *owner, IOTimerEventSource *sender)
++{
++    OP2Battery *self = OSDynamicCast(OP2Battery, owner);
++    if (!self || !self->fRunning)
++        return;
++    if (self->fCameraPolls++ == 0) {
++        const uint8_t offsets[] = {4, 5, 8, 0x40, 0x41, 0x42, 0x43, 0x46};
++        for (unsigned base = 0xc300; base <= 0xc400; base += 0x100) {
++            for (unsigned i = 0; i < sizeof(offsets); ++i) {
++                uint8_t value = 0;
++                unsigned addr = base + offsets[i];
++                bool ok = self->spmiRead(0, addr, &value, 1);
++                IOLog("Sumire camera reg %04x ok=%u value=%02x\n", addr, (unsigned)ok, (unsigned)value);
++            }
++        }
++    }
++    uint8_t focus = 0, status = 0;
++    bool focusOk = self->spmiRead(0, 0xc408, &focus, 1);
++    bool snapOk = self->spmiRead(0, 0xc308, &status, 1);
++    if (!snapOk || !focusOk) {
++        ++self->fCameraErrors;
++        if (self->fCameraErrors <= 3 || self->fCameraErrors % 100 == 0)
++            IOLog("Sumire camera read error count=%u snapOK=%u focusOK=%u\n",
++                self->fCameraErrors, (unsigned)snapOk, (unsigned)focusOk);
++    }
++    if ((focusOk && focus != self->fLastFocus) || self->fCameraPolls % 500 == 0) {
++        IOLog("Sumire camera sample poll=%u errors=%u snapOK=%u snap=%02x focusOK=%u focus=%02x\n",
++            self->fCameraPolls, self->fCameraErrors, (unsigned)snapOk, (unsigned)status,
++            (unsigned)focusOk, (unsigned)focus);
++        if (focusOk) self->fLastFocus = focus;
++    }
++    // PM8994 SID 0, GPIO4 STATUS1 bit 0. SNAPSHOT_N is active low.
++    if (!snapOk) {
++        sender->setTimeoutMS(200);
++        return;
++    }
++    bool down = !(status & 1);
++    if (!self->fCameraInitialized) {
++        self->fCameraInitialized = true;
++        self->fCameraDown = down;
++        IOLog("Sumire camera Home: initial STATUS1=0x%x\n", status);
++    } else if (down == self->fCameraSample && down != self->fCameraDown) {
++        self->fCameraDown = down;
++        IOLog("Sumire camera Home: %s STATUS1=0x%x\n", down ? "down" : "up", status);
++        op2_home_button_post(down);
++    }
++    self->fCameraSample = down;
++    sender->setTimeoutMS(20);
+ }
+ 
+ bool
+@@ -584,6 +647,16 @@
+ 			fTimerAdded = true;
+ 			fRunning = true;
+ 			fTimer->setTimeoutMS(30000);
++            int camera = 0;
++            if (PE_parse_boot_argn("sumire_camera_home", &camera, sizeof(camera)) && camera == 1) {
++                fCameraTimer = IOTimerEventSource::timerEventSource(this, &OP2Battery::cameraTick);
++                if (fCameraTimer && fLoop->addEventSource(fCameraTimer) == kIOReturnSuccess)
++                    fCameraTimer->setTimeoutMS(100);
++                else {
++                    OSSafeReleaseNULL(fCameraTimer);
++                    IOLog("Sumire camera Home: timer unavailable\n");
++                }
++            }
+ 		} else {
+ 			IOLog("OP2Battery: workloop/timer setup failed; single-shot only\n");
+ 		}
+@@ -599,6 +672,7 @@
+ {
+ 	if (fLoop && fTimerAdded) {
+ 		(void)fLoop->runAction(&OP2Battery::stopPolling, this);
++		if (fCameraTimer) fLoop->removeEventSource(fCameraTimer);
+ 		fLoop->removeEventSource(fTimer);
+ 		fTimerAdded = false;
+ 	}
+@@ -613,6 +687,10 @@
+ 		return kIOReturnBadArgument;
+ 	}
+ 	self->fRunning = false;
++    if (self->fCameraTimer) {
++        self->fCameraTimer->cancelTimeout();
++        self->fCameraTimer->disable();
++    }
+ 	if (self->fTimer) {
+ 		self->fTimer->cancelTimeout();
+ 		self->fTimer->disable();
+--- a/iokit/Kernel/arm/OP2Digitizer.cpp
++++ b/iokit/Kernel/arm/OP2Digitizer.cpp
+@@ -364,8 +364,7 @@
+ {
+ 	if (gOP2Digitizer != NULL) {
+ 		gOP2Digitizer->postHomeButtonEvent(down);
+-	}
+-	if (gOP2Buttons != NULL) {
++	} else if (gOP2Buttons != NULL) {
+ 		gOP2Buttons->key(0x0040, down);
+ 	}
+ }

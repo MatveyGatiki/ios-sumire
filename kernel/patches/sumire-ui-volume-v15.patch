@@ -1,0 +1,208 @@
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -1983,6 +1983,8 @@
+ static thread_call_t sumire_volume_call;
+ static uint64_t sumire_volume_start;
+ static unsigned sumire_volume_step;
++static unsigned sumire_volume_services;
++void sumire_volume_finish(uint64_t start);
+ uint64_t sumire_volume_trigger(void);
+ void sumire_ui_stall_request(void);
+ 
+@@ -1996,6 +1998,11 @@
+         strcmp(name, "Preferences") &&
+         (context != &sumire_volume_step || (strcmp(name, "mediaserverd") &&
+         strcmp(name, "mediaremoted") && strcmp(name, "audiomxd")))) return PROC_RETURNED;
++    if (context == &sumire_volume_step) {
++        if (!strcmp(name, "mediaserverd")) sumire_volume_services |= 1;
++        if (!strcmp(name, "mediaremoted")) sumire_volume_services |= 2;
++        if (!strcmp(name, "audiomxd")) sumire_volume_services |= 4;
++    }
+     if (context || !strcmp(name, "SpringBoard") || !strcmp(name, "backboardd") ||
+ 	    !strcmp(name, "profiled") || !strcmp(name, "securityd") ||
+ 	    !strcmp(name, "logd") || !strcmp(name, "accountsd") ||
+@@ -2027,30 +2034,43 @@
+ static void
+ sumire_volume_sample(__unused thread_call_param_t a, __unused thread_call_param_t b)
+ {
+-    static const unsigned seconds[] = {0, 4, 20, 60, 120, 150};
++    static const unsigned seconds[] = {0, 2, 8, 20, 40, 65};
++    static uint64_t previous;
+     uint64_t start = __atomic_load_n(&sumire_volume_start, __ATOMIC_ACQUIRE);
+-    unsigned step = sumire_volume_step;
+-    printf("Sumire volume stacks begin t=%llu ms planned=%u\n",
+-        (mach_absolute_time() - start) / 19200, seconds[step]);
+-    proc_iterate(PROC_ALLPROCLIST, sumire_stack_sample, &sumire_volume_step, NULL, NULL);
+-    printf("Sumire volume stacks end t=%llu ms\n", (mach_absolute_time() - start) / 19200);
+-    if (++step < sizeof(seconds) / sizeof(seconds[0])) {
+-        sumire_volume_step = step;
+-        thread_call_enter_delayed(sumire_volume_call, start + (uint64_t)seconds[step] * 19200000);
+-    } else {
++    if (start != previous) {
++        previous = start;
+         sumire_volume_step = 0;
+-        __atomic_store_n(&sumire_volume_start, 0, __ATOMIC_RELEASE);
+     }
++    uint64_t now = mach_absolute_time();
++    uint64_t age = start && now >= start ? (now - start) / 19200000 : 0;
++    if (start && age >= 90) {
++        sumire_volume_finish(start);
++    } else if (start && sumire_volume_step < sizeof(seconds) / sizeof(seconds[0]) &&
++               age >= seconds[sumire_volume_step]) {
++        sumire_volume_services = 0;
++        printf("Sumire volume sample start=%llu age_s=%llu\n", start, age);
++        proc_iterate(PROC_ALLPROCLIST, sumire_stack_sample, &sumire_volume_step, NULL, NULL);
++        printf("Sumire volume services start=%llu mediaserverd=%u mediaremoted=%u audiomxd=%u\n",
++            start, sumire_volume_services & 1, (sumire_volume_services >> 1) & 1,
++            (sumire_volume_services >> 2) & 1);
++        ++sumire_volume_step;
++    }
++    thread_call_enter_delayed(sumire_volume_call, mach_absolute_time() + 19200000);
++}
++
++void
++sumire_volume_finish(uint64_t start)
++{
++    __atomic_compare_exchange_n(&sumire_volume_start, &start, 0, false,
++        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+ }
+ 
+ uint64_t
+ sumire_volume_trigger(void)
+ {
+-    thread_call_t call = __atomic_load_n(&sumire_volume_call, __ATOMIC_ACQUIRE);
+-    uint64_t start = mach_absolute_time(), expected = 0;
+-    if (!call || !__atomic_compare_exchange_n(&sumire_volume_start, &expected, start,
+-        false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;
+-    thread_call_enter(call);
++    if (!__atomic_load_n(&sumire_volume_call, __ATOMIC_ACQUIRE)) return 0;
++    uint64_t start = mach_absolute_time();
++    __atomic_store_n(&sumire_volume_start, start, __ATOMIC_RELEASE);
+     return start;
+ }
+ 
+@@ -2077,6 +2097,7 @@
+         thread_call_t call = thread_call_allocate_with_options(sumire_volume_sample,
+             NULL, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
+         __atomic_store_n(&sumire_volume_call, call, __ATOMIC_RELEASE);
++        if (call) thread_call_enter(call);
+         printf("Sumire volume sampler ready=%d\n", call != NULL);
+     }
+     if (enabled == 2) {
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -251,7 +251,9 @@
+ 	bool          fConsolePaused;
+ 	uint8_t       fPresentRecord[OP2_FB_SWAP_REC_SIZE]; /* workloop-only */
+ 	uint8_t       fPending[OP2_FB_SWAP_REC_SIZE];     /* latest swap, not yet shown */
+-	uint64_t fVolumeWindowStart;
++	uint64_t fVolumeWindowStart, fLastSubmission, fMaxGap;
++    unsigned fActiveWindows;
++    bool fVolumeTouch, fVolumeFrame;
+     uint64_t fGestureLastInput, fGestureStart, fGesturePresents, fGestureKicks;
+     unsigned fGestureEvents, fGestureSwaps;
+     bool          fDirty;
+@@ -958,6 +960,7 @@
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
+ extern "C" void sumire_ui_stall_request(void);
++extern "C" void sumire_volume_finish(uint64_t start);
+ extern "C" void sumire_fb_volume_window(uint64_t start);
+ void sumire_fb_volume_window(uint64_t start)
+ {
+@@ -965,6 +968,8 @@
+     if (!fb || !fb->fLock) return;
+     IOLockLock(fb->fLock);
+     fb->fVolumeWindowStart = start;
++    fb->fActiveWindows = 0;
++    fb->fVolumeTouch = fb->fVolumeFrame = false;
+     if (!fb->fGestureLastInput) fb->fGestureLastInput = start;
+     IOLockUnlock(fb->fLock);
+ }
+@@ -976,6 +981,11 @@
+     if (!fb || !fb->fLock) return;
+     IOLockLock(fb->fLock);
+     fb->fGestureLastInput = mach_absolute_time();
++    if (fb->fVolumeWindowStart && !fb->fVolumeTouch) {
++        fb->fVolumeTouch = true;
++        IOLog("Sumire volume touch start=%llu age_ms=%llu\n", fb->fVolumeWindowStart,
++            (fb->fGestureLastInput - fb->fVolumeWindowStart) / 19200);
++    }
+     ++fb->fGestureEvents;
+     IOLockUnlock(fb->fLock);
+ }
+@@ -1048,10 +1058,10 @@
+     uint64_t elapsed = 0, presents = 0, kicks = 0;
+     unsigned inputs = 0, swaps = 0;
+     bool displayOff = fb->fPowerOff;
+-    uint64_t volumeAge = 0;
++    uint64_t volumeAge = 0, maxGap = 0, finished = 0;
+     if (fb->fVolumeWindowStart && now >= fb->fVolumeWindowStart) {
+         volumeAge = now - fb->fVolumeWindowStart;
+-        if (volumeAge > 155 * second) fb->fVolumeWindowStart = 0;
++        
+     }
+     if (fb->fGestureLastInput) {
+         if (!fb->fGestureStart) {
+@@ -1064,12 +1074,23 @@
+             swaps = fb->fGestureSwaps;
+             presents = op2_fb_present_count - fb->fGesturePresents;
+             kicks = op2_fb_kick_count - fb->fGestureKicks;
++            maxGap = fb->fMaxGap;
++            fb->fMaxGap = 0;
++            if (fb->fVolumeWindowStart) {
++                if (!displayOff && swaps >= 2 && presents >= 2) ++fb->fActiveWindows;
++                else fb->fActiveWindows = 0;
++                if ((volumeAge >= 4 * second && fb->fActiveWindows >= 2) ||
++                    volumeAge >= 90 * second || displayOff) {
++                    finished = fb->fVolumeWindowStart;
++                    fb->fVolumeWindowStart = 0;
++                }
++            }
+             fb->fGestureEvents = fb->fGestureSwaps = 0;
+             fb->fGesturePresents = op2_fb_present_count;
+             fb->fGestureKicks = op2_fb_kick_count;
+             fb->fGestureStart = now;
+             if (!fb->fVolumeWindowStart && now >= fb->fGestureLastInput && now - fb->fGestureLastInput >= 3 * second)
+-                fb->fGestureStart = fb->fGestureLastInput = 0;
++                fb->fLastSubmission = fb->fGestureStart = fb->fGestureLastInput = 0;
+         }
+     }
+ 	IOLockUnlock(fb->fLock);
+@@ -1086,9 +1107,14 @@
+         sumire_ui_stall_request();
+     }
+ #endif
++    if (finished) {
++        sumire_volume_finish(finished);
++        IOLog("Sumire volume end start=%llu age_ms=%llu off=%u active=%u\n",
++            finished, volumeAge / 19200, unsigned(displayOff), swaps);
++    }
+     if (elapsed)
+-        IOLog("Sumire UI interval: ms=%llu input=%u submitted=%u present=%llu kicks=%llu off=%u volume_ms=%llu\n",
+-            elapsed / 19200, inputs, swaps, presents, kicks, unsigned(displayOff), volumeAge / 19200);
++        IOLog("Sumire UI interval: ms=%llu input=%u submitted=%u present=%llu kicks=%llu off=%u volume_ms=%llu max_gap_us=%llu\n",
++            elapsed / 19200, inputs, swaps, presents, kicks, unsigned(displayOff), volumeAge / 19200, maxGap * 10 / 192);
+     if (flush) {
+ 		fb->presentPending();   /* safety net; SwapEnd normally presents at once */
+ 	}
+@@ -1317,7 +1343,18 @@
+ 	memcpy(fPending, rec, OP2_FB_SWAP_REC_SIZE);
+ 	fDirty = true;
+ 	fLastSwapEndID = get32(rec, 0x40);
+-	if (fGestureLastInput) ++fGestureSwaps;
++	if (fGestureLastInput) {
++        uint64_t now = mach_absolute_time();
++        if (fLastSubmission && now - fLastSubmission > fMaxGap)
++            fMaxGap = now - fLastSubmission;
++        fLastSubmission = now;
++        ++fGestureSwaps;
++        if (fVolumeWindowStart && !fVolumeFrame) {
++            fVolumeFrame = true;
++            IOLog("Sumire volume first swap start=%llu age_ms=%llu\n", fVolumeWindowStart,
++                (now - fVolumeWindowStart) / 19200);
++        }
++    }
+ 	IOLockUnlock(fLock);
+ 	if (fPresentNow != NULL && fFlushTicks <= 1) {
+ 		fPresentNow->setTimeoutUS(1);

@@ -1,0 +1,5 @@
+# Load in a clean LLDB session attached to SpringBoard or profiled before the lookup.
+# XPC names are bounded to 128 bytes. Message payloads are not read.
+command script import sumire_lldb.py
+breakpoint set --hardware --shlib libxpc.dylib --name xpc_connection_create_mach_service
+breakpoint command add -F sumire_lldb.xpc_service 1

@@ -1,0 +1,165 @@
+run 0; DCFG 00080800 DCTL 80f00000 DSTS 00820001 GEVNTSIZ 80001000 mem PA 88431000
+OP2 RPM: RX packet: rx_head=120 rx_tail=80 payload_bytes=20 (word_pos=20)
+OP2 RPM: Received ACK: req=0x00716572 req_len=12 rsc_id=593982317 msg_len=4 id_ack=4 (cur_msg=4)
+OP2 GPU: RPM gfx3d_clk_src vote 300000 kHz: ACK
+OP2CPU(3): issuing PSCI_CPU_ON mpidr=0x3 entry=0x8011a000
+OP2CPU(3): PSCI_CPU_ON rc=4294967295
+OP2CPU(3): PSCI not usable (rc=4294967295), SCM fallback
+OP2CPU(3): setting TrustZone boot address to PA 0x8011a000
+OP2CPU(3): AP inputs: entry VA 0xfffffff00711a000 PA 0x8011a000
+OP2CPU(3): AP inputs: LowResetVectorBase VA 0xfffffff007118000, start_cpu VA 0xfffffff00711a054 paddr 0x8011a054
+OP2CPU(3): AP inputs: cpu_data VA 0xfffffff00418e000 PA 0x883b9000 entries PA 0x8090b558 ttep 0x80bd7000 (boot EL 0x4 MPIDR 0x80000001)
+OP2CPU(3): SCM set-boot-addr ok
+OP2CPU(3): unclamp done - PWR_CTL: 0x0000008c, GATE_CTL: 0x00000003
+OP2CPU(3): unclamp and SEV broadcast complete
+APC1
+APG1
+APG2
+APG3
+APG4
+APG5
+APC2
+APC3
+APC4
+APC5
+APC6
+APC7
+APC8
+APC9
+APCA
+APCB
+APCC
+OP2CPU(3): initCPU (boot=1)
+OP2 GPU: TZ MP feature version 0x401001 (1.1.1) avail=1 rc=0
+OP2 GPU: SMC SET_CP_POOL_SIZE(300 MB): rc=0 ret=0
+OP2 GPU: SMC PTBL_SIZE: rc=0 size=151552 status=0
+OP2 FB: authentic Apple boot splash rendered to framebuffer (0x3400000)
+OP2 GPU: SMC PTBL_INIT(phys 0x88450000, 151552): rc=0 ret=0
+OP2I2C: gpio74 1v8 CFG 00000200->00000200 IO 00000000->00000003; reset31 CFG=00000200 IO=00000000; ATTN now=0
+OP2 GPU: SMC restore_sec_cfg(18, ctx 0): rc=0 scm_ret=0
+OP2I2C: Chin Home Button (GPIO 90) initialized: CFG=00000001 IO=00000000
+OP2I2C: gpio6/7 CFG 00000009/0000020b (left as-is)
+OP2I2C: QUP2 RCG CFG=0x0 CMD=0x80000000
+OP2I2C: GCC CBCR 0x5c4 before 0x2000cff0
+OP2I2C: GCC CBCR 0x5c4 on (0x2000cff0)
+OP2I2C: GCC CBCR 0x6c8 before 0x80000000
+OP2I2C: GCC CBCR 0x6c8 on (0x00000001)
+OP2I2C: QUP IO_MODE=0xa5 STATE=0x1c
+OP2I2C: QUP post-reset STATE=0x1c
+OP2CPU(3): came online successfully!
+OP2CPU(3): AP crumbs: x20=0x0 x21=0x0 mpidr=0x0 lr=0xfffffff0072b9aec park=0x0 c=0xcc (want mpidr 0x80000001)
+OP2CPU: all 4 CPUs online and running!
+OP2 GPU: SMC restore_sec_cfg(18, ctx 1): rc=0 scm_ret=0
+OP2 GPU: init checkpoint reset
+OP2 GPU: init checkpoint rbbm
+OP2 GPU: init checkpoint vbif read
+OP2 GPU: VBIF VERSION=0x20020000 CLKON=0x00000000 GATE_OFF_WRREQ=0x1f RD_LIM=0x1e181818/0x0000001e WR_LIM=0x1e181818/0x0000001e QOS=0x3 XIN_HALT_CTRL0=0x0 CTRL1=0x1f0000
+OP2 GPU: init checkpoint vbif
+OP2 GPU: init checkpoint sp-tp
+OP2 GPU: core reset; RBBM_STATUS=0x00000001 POWER_STATUS=0x00140003 SP/TP=on
+OP2 GPU: init checkpoint mhz: read PERFCTR_RBBM_0_LO
+OP2 GPU: init checkpoint mhz: read ALWAYSON_LO
+OP2 GPU: init checkpoint mhz: delay
+OP2 GPU: core clock ~0 MHz (0 cycles / 2294 us), always-on ~19204 kHz
+OP2 GPU: init checkpoint ring
+OP2 GPU: ucode readback: ME 0/2388 wrong (first 0x004ff064 want 0x004ff064), PFP 0/1072 wrong (first 0x00c60400 want 0x00c60400); ME_CNTL was 0xd0000000
+OP2 GPU: init checkpoint ucode
+OP2 GPU: pre-ME_INIT RPTR=0 ME_CNTL=0x00000000 RBBM_STATUS=0x00000001 RB_BASE=0x88439000 RB_CNTL=0x0800000c
+OP2 GPU: init checkpoint me-init submitted
+OP2 GPU: init checkpoint me-init idle
+OP2 GPU: CP running (ME_INIT idle, RPTR=18)
+OP2 GPU: init checkpoint mhz: read PERFCTR_RBBM_0_LO
+OP2 GPU: init checkpoint mhz: read ALWAYSON_LO
+OP2 GPU: init checkpoint mhz: delay
+OP2 GPU: core clock ~0 MHz (0 cycles / 2291 us), always-on ~19202 kHz
+OP2 GPU: SMMU CB0 SCTLR=0x00000000 (M=0 CFCFG(stall)=0) TTBR0=0x00000000 FSR=0x00000000 FAR=0x00000000 FSYNR0=0x00000000
+OP2 GPU: SMMU CB1 SCTLR=0x00000000 (M=0 CFCFG(stall)=0) TTBR0=0x00000000 FSR=0x00000000 FAR=0x00000000 FSYNR0=0x00000000
+OP2 GPU: write probe idle=1 MEM_WRITE#1=OK MEM_WRITE#2=OK CP->reg=OK REG_TO_MEM=OK MEM_WRITE->ring=OK (0xc0de0001 0xc0de0002 0xc0de0003 0xc0de0003 0xc0de0004)
+OP2 GPU: fence mode memwrite
+OP2 GPU: SMMU CB0 SCTLR=0x00000000 (M=0 CFCFG(stall)=0) TTBR0=0x00000000 FSR=0x00000000 FAR=0x00000000 FSYNR0=0x00000000
+OP2 GPU: SMMU CB1 SCTLR=0x00000000 (M=0 CFCFG(stall)=0) TTBR0=0x00000000 FSR=0x00000000 FAR=0x00000000 FSYNR0=0x00000000
+OP2 FB: initial panel kickoff complete (kicks=2)
+OP2 GPU G0: serial 1000/1000 ok, 0 wrong-data, avg 34 us max 38 us; burst 1000 ok in 1615 us; mode=1 clock=0 MHz
+OP2 USB: device event 1 (DSTS 000e0001)
+OP2 FB: double buffering ON (buf0 0x3400000, buf1 0x3c00000), swapwait on
+OP2 FB: AppleCLCD 1080x1920 stride 4352 at 0x3400000, default surface 1, flush every 1 vsyncs, client-ui on
+OP2 FB: metal disabled; using native CPU software rasterization
+OP2 USB: device event 2 (DSTS 0082a008)
+OP2 USB: setup 80 06 val 0100 idx 0000 len 64
+OP2 USB: setup 00 05 val 0049 idx 0000 len 0
+OP2 USB: setup 80 06 val 0100 idx 0000 len 18
+OP2 USB: setup 80 06 val 0200 idx 0000 len 255
+OP2 USB: setup 80 06 val 0303 idx 0409 len 255
+OP2 USB: setup 80 06 val 0300 idx 0000 len 255
+OP2 USB: setup 80 06 val 0302 idx 0409 len 255
+OP2 USB: setup 80 06 val 0100 idx 0000 len 18
+OP2 USB: setup 80 06 val 0200 idx 0000 len 9
+OP2 USB: setup 80 06 val 0200 idx 0000 len 154
+OP2 USB: setup 00 09 val 0001 idx 0000 len 0
+OP2 USB: configured: CDC-ACM console + CDC-ECM up
+OP2 USB: setup 01 0b val 0000 idx 0003 len 0
+OP2 USB: ECM: data alt 0
+OP2 USB: setup 80 06 val 0302 idx 0409 len 4
+OP2 GPU: fence 2001 timeout after 300 ms (done=2000 seq=2001 stuck=1)
+OP2 GPU: [fence timeout] RPTR=7852 WPTR=7852 RBBM_STATUS=0xc00000b1 INT0=0x00000000 AHB_ERR=0x0000063c ME_STAT=0xa394a390 HW_FAULT=0x00000000 PROT=0x00000000 fence(mem)=2000 seq=2001
+OP2 USB: setup 80 06 val 0302 idx 0409 len 32
+OP2 GPU: recovery #1 after 'fence timeout': GPU restarted (fences retired up to 2001)
+OP2 GPU G0: hang test: hung=1 recovered=1 post-recovery submit=ok (scratch=0xbeef0001)
+OP2 GPU G1: fill256 done (0 wrong, canary ok, int 0x0); MEM_TO_MEM ok (got 0x51000010 want 0x51000010, int 0x0); copy4096 via MEM_TO_MEM64 done (0 wrong, canary ok, int 0x0) in 963 us; fill16000 done 0 wrong in 100 us
+OP2 GPU: ready=1 fence-mode=1 hangs=1
+OP2Battery: starting PMI8994 battery service
+OP2Battery: SPMI arbiter VERSION=0x20000002
+OP2Battery: FG SOC subtype=0x09
+OP2 USB: setup 80 06 val 0300 idx 0000 len 255
+OP2Battery: FG BATT subtype=0x0a
+OP2Battery: FG MEMIF subtype=0x0c
+OP2 USB: setup 80 06 val 0300 idx 0000 len 255
+OP2 USB: setup 80 06 val 0302 idx 0409 len 4
+OP2 USB: setup 80 06 val 0300 idx 0000 len 255
+OP2 USB: setup 80 06 val 0302 idx 0409 len 32
+OP2 USB: setup 80 06 val 0300 idx 0000 len 255
+OP2 USB: setup 80 06 val 0301 idx 0409 len 255
+OP2 USB: setup a1 21 val 0000 idx 0000 len 7
+OP2 USB: setup 80 06 val 0301 idx 0409 len 255
+OP2Battery: soc 0x17 (10%) 3660mV 500ma temp=44.00C external=1 charging=1 full=0 sram_v=0 sram_t=0
+OP2Battery: mode=PMI8994 fuel gauge 10% 3660mV 500ma temp=44.00C (external=1 charging=1 full=0)
+OP2Battery: registered battery power source successfully
+OP2 USB: setup 21 22 val 0000 idx 0000 len 0
+OP2 Scaler: AppleM2ScalerCSCDriver stub registered (transforms unsupported)
+OP2 HFS: hfs-627.100.6 registered
+mcache: 4 CPU(s), 64 bytes CPU cache line size
+OP2 USB: setup 80 06 val 0301 idx 0409 len 255
+mbinit: done [64 MB total pool size, (64/0) split]
+OP2 USB: setup 21 20 val 0000 idx 0000 len 7
+OP2 USB: setup 80 06 val 0301 idx 0409 len 255
+!BSD
+Added memory device md0/rmd0 (02000000/0D000000) at FFFFFFF007BAB000 for 0000000000020000
+BSD root: md0, major 2, minor 0
+hfs_mounthfsplus: OP2: mounting dirty non-journaled root read-write
+hfs: summary table not allowed on FS with block size of 2048
+hfs: could not initialize summary table for SUMIRE_REDIRECT
+hfs: mounted SUMIRE_REDIRECT on device b(2, 0)
+OP2 USB: setup a1 21 val 0000 idx 0000 len 7
+No POST boot-arg set.
+load_init_program: attempting to load /usr/local/sbin/launchd.development
+mapping deprecated VM_PAGER_FREEZER_DEFAULT to VM_PAGER_FREEZER_COMPRESSOR_NO_SWAP
+VM Swap Subsystem is ON
+VM_TEST_DEVICE_PAGER_TRANSPOSE: PASS
+load_init_program: failed loading /usr/local/sbin/launchd.development: errno 2
+load_init_program: attempting to load /sbin/launchd
+OP2 USB: setup 80 06 val 0302 idx 0409 len 255
+OP2 USB: setup 80 06 val 0302 idx 0409 len 255
+OP2 USB: setup 80 06 val 0302 idx 0409 len 255
+OP2 USB: setup 80 06 val 0302 idx 0409 len 255
+OP2 USB: /dev/op2usb major 14
+OP2 USB: ECM: ue0 192.168.7.2/24 up (err 0)
+SUMIRE_SHELL_READY
+sumire> cat /etc/motd > /tmp/motd
+Cannot open output file
+sumire> wc -c /tmp/motd
+open failed
+Command failed
+sumire> cat /tmp/motd
+open failed
+Command failed
+sumire> 

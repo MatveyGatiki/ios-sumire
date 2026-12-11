@@ -1,0 +1,189 @@
+--- a/iokit/Kernel/arm/OP2Battery.cpp
++++ b/iokit/Kernel/arm/OP2Battery.cpp
+@@ -77,6 +77,7 @@
+ #define OP2_USB_RT_STS              0x1310u
+ 
+ extern "C" void op2_home_button_post(uint32_t down);
++extern "C" bool sumire_power_button_post(bool down);
+ 
+ class OP2Battery : public IOPMPowerSource {
+ 	OSDeclareDefaultStructors(OP2Battery);
+@@ -97,6 +98,8 @@
+     uint32_t fCameraPolls, fCameraErrors;
+     int fLastFocus;
+     bool fCameraInitialized, fCameraDown, fCameraSample;
++    bool fPowerInitialized, fPowerSample, fPowerDown, fPowerReported;
++    void pollPowerButton();
+     static void cameraTick(OSObject *, IOTimerEventSource *);
+ 	bool                fRunning;
+ 	bool                fReal;
+@@ -140,6 +143,7 @@
+     fCameraPolls = fCameraErrors = 0;
+     fLastFocus = -1;
+     fCameraInitialized = fCameraDown = fCameraSample = false;
++    fPowerInitialized = fPowerSample = fPowerDown = fPowerReported = false;
+ 	fRunning = false;
+ 	fReal = false;
+ 	fLastMode = -1;
+@@ -551,6 +555,34 @@
+ 		self->poll();
+ 		sender->setTimeoutMS(30000);
+ 	}
++}
++
++void
++OP2Battery::pollPowerButton()
++{
++    // Kitakami PM8994 SID0 PON RT_STS, KPDPWR_N asserted high.
++    uint8_t status;
++    if (!spmiRead(0, 0x0810, &status, 1)) {
++        fPowerSample = fPowerDown;
++        return;
++    }
++    bool down = (status & 1) != 0;
++    if (!fPowerInitialized) {
++        fPowerInitialized = true;
++        fPowerDown = down;
++        IOLog("Sumire Power: initial PON RT_STS=0x%02x\n", status);
++    } else if (down == fPowerSample && down != fPowerDown) {
++        // Ignore release of a key already held when the driver started.
++        if (down || fPowerReported) {
++            if (!sumire_power_button_post(down)) {
++                fPowerSample = down;
++                return;
++            }
++            fPowerReported = down;
++        }
++        fPowerDown = down;
++    }
++    fPowerSample = down;
+ }
+ 
+ void
+@@ -598,6 +630,7 @@
+             }
+         }
+     }
++    self->pollPowerButton();
+     uint8_t focus = 0, status = 0;
+     bool focusOk = self->spmiRead(0, 0xc408, &focus, 1);
+     bool snapOk = self->spmiRead(0, 0xc308, &status, 1);
+--- a/iokit/Kernel/arm/OP2Digitizer.cpp
++++ b/iokit/Kernel/arm/OP2Digitizer.cpp
+@@ -211,12 +211,18 @@
+ 	IOSharedDataQueue *getQueue(void) const { return fQueue; }
+ 	bool hasNotificationPort(void) const { return fHasNotificationPort; }
+ 	void setHasNotificationPort(bool v) { fHasNotificationPort = v; }
+-	void key(uint32_t usage, uint32_t down);
++	bool key(uint32_t usage, uint32_t down);
+ };
+ 
+ OSDefineMetaClassAndStructors(OP2Buttons, IOHIDEventService);
+ 
+ static OP2Buttons *gOP2Buttons = NULL;
++
++extern "C" bool sumire_power_button_post(bool down);
++extern "C" bool sumire_power_button_post(bool down)
++{
++    return gOP2Buttons && gOP2Buttons->hasNotificationPort() && gOP2Buttons->key(0x0030, down);
++}
+ 
+ class OP2ButtonsUserClient : public IOUserClient {
+ 	OSDeclareDefaultStructors(OP2ButtonsUserClient);
+@@ -1140,12 +1146,12 @@
+ 	IOService::free();
+ }
+ 
+-void
++bool
+ OP2Buttons::key(uint32_t usage, uint32_t down)
+ {
+ 	if (!fQueue) {
+ 		IOLog("OP2 Buttons: key 0x%x dropped, no queue (service stopped?) down=%u\n", usage, down);
+-		return;
++		return false;
+ 	}
+ 
+ 	IOHIDKeyboardPacket pkt;
+@@ -1176,6 +1182,7 @@
+ 	} else {
+ 		IOLog("OP2 Buttons: queue full, key event dropped\n");
+ 	}
++	return ok;
+ }
+ 
+ bool
+@@ -1285,42 +1292,37 @@
+ 		return kIOReturnSuccess;
+ 
+ 	case 14: /* kIOHIDLibUserClientGetElementCount */
+-		if (arguments->scalarOutput && arguments->scalarOutputCount >= 2) {
+-			arguments->scalarOutput[0] = 1; /* 1 element */
+-			arguments->scalarOutput[1] = 1; /* 1 report handler */
+-			arguments->scalarOutputCount = 2;
+-		}
+-		IOLog("OP2 Buttons: %s getElementCount (selector 14) -> elements=1 reports=1\n", name);
+-		return kIOReturnSuccess;
+-
+-	case 15: /* kIOHIDLibUserClientGetElements */
+-		if (arguments->structureOutput && arguments->structureOutputSize >= sizeof(struct IOHIDElementStruct)) {
+-			struct IOHIDElementStruct *elem = (struct IOHIDElementStruct *)arguments->structureOutput;
+-			bzero(elem, sizeof(struct IOHIDElementStruct));
+-			elem->cookieMin = 1;
+-			elem->cookieMax = 1;
+-			elem->parentCookie = 0;
+-			elem->type = 2; /* kIOHIDElementTypeInput_Button */
+-			elem->collectionType = 0;
+-			elem->flags = 0;
+-			elem->usagePage = 12; /* kHIDPage_Consumer */
+-			elem->usageMin = 0x40;  /* kHIDUsage_Csmr_Menu */
+-			elem->usageMax = 0x40;
+-			elem->min = 0;
+-			elem->max = 1;
+-			elem->scaledMin = 0;
+-			elem->scaledMax = 1;
+-			elem->size = 8;
+-			elem->reportSize = 8;
+-			elem->reportCount = 1;
+-			elem->reportID = 0;
+-			arguments->structureOutputSize = sizeof(struct IOHIDElementStruct);
+-			IOLog("OP2 Buttons: %s getElements (selector 15) -> consumer/menu button element (%lu bytes)\n",
+-			    name, (unsigned long)sizeof(struct IOHIDElementStruct));
+-		}
+-		return kIOReturnSuccess;
+-
+-	case 100: /* kOP2ButtonsPostKey (usage, down) */
++        if (!arguments->scalarOutput || arguments->scalarOutputCount < 2)
++            return kIOReturnBadArgument;
++        arguments->scalarOutput[0] = 2; /* Consumer Menu and Power */
++        arguments->scalarOutput[1] = 1;
++        arguments->scalarOutputCount = 2;
++        return kIOReturnSuccess;
++
++    case 15: { /* kIOHIDLibUserClientGetElements */
++        bool report = arguments->scalarInputCount && arguments->scalarInput &&
++                      arguments->scalarInput[0] != 0;
++        unsigned count = report ? 1 : 2;
++        size_t bytes = count * sizeof(IOHIDElementStruct);
++        if (!arguments->structureOutput || arguments->structureOutputSize < bytes)
++            return kIOReturnBadArgument;
++        IOHIDElementStruct *elements = (IOHIDElementStruct *)arguments->structureOutput;
++        bzero(elements, bytes);
++        for (unsigned i = 0; i < count; ++i) {
++            IOHIDElementStruct &elem = elements[i];
++            elem.cookieMin = elem.cookieMax = report ? 3 : i + 1;
++            elem.type = report ? 1 : 2;
++            elem.usagePage = 0x0c;
++            elem.usageMin = elem.usageMax = i == 0 ? 0x40 : 0x30;
++            elem.max = elem.scaledMax = 1;
++            elem.size = elem.reportSize = 8;
++            elem.reportCount = 1;
++        }
++        arguments->structureOutputSize = bytes;
++        return kIOReturnSuccess;
++    }
++
++    case 100: /* kOP2ButtonsPostKey (usage, down) */
+ 		if (arguments->scalarInputCount >= 2 && fOwner != NULL) {
+ 			fOwner->key((uint32_t)arguments->scalarInput[0], (uint32_t)arguments->scalarInput[1]);
+ 			return kIOReturnSuccess;

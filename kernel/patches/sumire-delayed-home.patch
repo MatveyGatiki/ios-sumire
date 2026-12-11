@@ -1,0 +1,41 @@
+--- a/iokit/Kernel/arm/OP2Digitizer.cpp
++++ b/iokit/Kernel/arm/OP2Digitizer.cpp
+@@ -600,6 +600,38 @@
+ 	if (op2_autoinput_mode == 0) {
+ 		return;
+ 	}
++	if (op2_autoinput_mode == 4) {
++        switch (me->fTapStep) {
++        case 0:
++            if (op2_fb_get_last_shown() < 2 || op2_fb_get_last_nz() < 500 ||
++                op2_fb_is_power_off()) {
++                sender->setTimeoutMS(1000);
++                return;
++            }
++            IOLog("Sumire delayed Home: display ready; waiting 20000 ms\n");
++            me->fTapStep = 1;
++            sender->setTimeoutMS(20000);
++            return;
++        case 1:
++            if (op2_fb_is_power_off()) {
++                IOLog("Sumire delayed Home: display off; test skipped\n");
++                me->fTapStep = 3;
++                return;
++            }
++            IOLog("Sumire delayed Home: down\n");
++            op2_home_button_post(1);
++            me->fTapStep = 2;
++            sender->setTimeoutMS(120);
++            return;
++        case 2:
++            op2_home_button_post(0);
++            me->fTapStep = 3;
++            IOLog("Sumire delayed Home: up; test complete\n");
++            return;
++        default:
++            return;
++        }
++    }
+ 	if (op2_autoinput_mode == 3) {
+ 		op2_g3_tick(me, sender);
+ 		return;

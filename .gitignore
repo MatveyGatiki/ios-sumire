@@ -1,0 +1,27 @@
+# Образы, тома и снимки устройства — не в git
+*.dmg
+*.bin
+*.img
+*.iso
+*.hfs
+*.ipsw
+*.simg
+*.tar
+*.zip
+
+# Артефакты сборки
+*.o
+*-linked
+*-static
+
+# Выгрузки с устройства
+dtb/
+recovery/
+research/
+
+# Секреты и локальное состояние
+.env
+.env.*
+*.key
+*.token
+TRACKER_QUEUE.md

@@ -1,0 +1,172 @@
+--- a/iokit/Kernel/arm/OP2Battery.cpp
++++ b/iokit/Kernel/arm/OP2Battery.cpp
+@@ -80,6 +80,8 @@
+ extern "C" bool sumire_power_button_post(bool down);
+ extern "C" bool op2_fb_is_power_off(void);
+ 
++extern "C" bool sumire_touch_read_rails(uint8_t *l22, uint8_t *s4);
++
+ class OP2Battery : public IOPMPowerSource {
+ 	OSDeclareDefaultStructors(OP2Battery);
+ 
+@@ -90,6 +92,7 @@
+ 	virtual void free(void) APPLE_KEXT_OVERRIDE;
+ 
+ private:
++	friend bool sumire_touch_read_rails(uint8_t *, uint8_t *);
+ 	volatile uint32_t  *fCore;
+ 	IOLock             *fSpmiLock;
+ 	IOWorkLoop         *fLoop;
+@@ -185,6 +188,20 @@
+ 		fSpmiLock = NULL;
+ 	}
+ 	IOPMPowerSource::free();
++}
++
++extern "C" bool
++sumire_touch_read_rails(uint8_t *l22, uint8_t *s4)
++{
++    OSDictionary *match = IOService::serviceMatching("OP2Battery");
++    if (!match) return false;
++    IOService *service = IOService::copyMatchingService(match);
++    match->release();
++    OP2Battery *battery = OSDynamicCast(OP2Battery, service);
++    bool ok = battery && battery->spmiRead(1, 0x5540, l22, 8) &&
++        battery->spmiRead(1, 0x1d40, s4, 8);
++    if (service) service->release();
++    return ok;
+ }
+ 
+ bool
+--- a/iokit/Kernel/arm/OP2I2C.cpp
++++ b/iokit/Kernel/arm/OP2I2C.cpp
+@@ -120,7 +120,7 @@
+     unsigned fTouchErrors;
+     unsigned fTouchPolls, fTouchLastTrace, fTouchLastSignature;
+     uint32_t fTouchLastMask;
+-    uint8_t fTouchLastIrq, fTouchLastPin;
++    uint8_t fTouchLastIrq, fTouchLastPin, fTouchDeviceStatus;
+     int fTouchSlot;
+     unsigned fTouchX, fTouchY;
+     void stop(IOService *provider) APPLE_KEXT_OVERRIDE;
+@@ -155,6 +155,19 @@
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
+ 
++
++extern "C" bool sumire_touch_read_rails(uint8_t *, uint8_t *);
++
++static bool clearpad_rails(const char *stage, uint8_t *l22, uint8_t *s4)
++{
++    if (!sumire_touch_read_rails(l22, s4)) {
++        IOLog("Sumire ClearPad rails %s: unavailable\n", stage);
++        return false;
++    }
++    IOLog("Sumire ClearPad rails %s: L22 range=%02x sel=%02x mode=%02x en=%02x S4 mode=%02x en=%02x\n",
++        stage, l22[0], l22[1], l22[5], l22[6], s4[5], s4[6]);
++    return true;
++}
+ 
+ struct ClearPadFunction {
+     uint16_t query, command, control, data;
+@@ -734,13 +747,19 @@
+ 			return qupWrRd(0x2c, select, sizeof(select), NULL, 0);
+ 		};
+ 		if (mode == 6) {
+-            const uint8_t irqReg = static_cast<uint8_t>(fClearPadF01Data + 1);
++            const uint8_t statusReg = static_cast<uint8_t>(fClearPadF01Data);
+             const uint8_t attentionReg = static_cast<uint8_t>(fClearPadAttention);
+             const uint8_t dataReg = static_cast<uint8_t>(fClearPadData);
+-            uint8_t irq = 0, bits[2] = {}, records[80] = {};
++            uint8_t device[2] = {}, bits[2] = {}, records[80] = {};
+             fTouchLastPin = rd(fTlmm, OP2_TLMM_INOUT(42)) & 1u;
+             status = selectPage(fClearPadF01Data);
+-            if (status == 0) status = qupWrRd(0x2c, &irqReg, 1, &irq, 1);
++            if (status == 0) status = qupWrRd(0x2c, &statusReg, 1, device, 2);
++            if (status == 0 && (fTouchPolls == 1 || fTouchPolls % 1200 == 0 ||
++                fTouchDeviceStatus != device[0])) {
++                IOLog("Sumire ClearPad: F01 poll=%u status=%02x irq=%02x\n",
++                    fTouchPolls, device[0], device[1]);
++            }
++            if (status == 0) fTouchDeviceStatus = device[0];
+             if (status == 0 && (fClearPadF01Data >> 8) != (fClearPadData >> 8))
+                 status = selectPage(fClearPadData);
+             if (status == 0) status = qupWrRd(0x2c, &attentionReg, 1, bits, 2);
+@@ -750,7 +769,7 @@
+             // Inspect slot zero even when DATA15 is clear. Only DATA15 authorizes HID events.
+             if (status == 0) status = qupWrRd(0x2c, &dataReg, 1, records, slots ? slots * 8 : 8);
+             fTouchLastMask = bits[0] | (bits[1] << 8);
+-            fTouchLastIrq = irq;
++            fTouchLastIrq = device[1];
+             if (status == 0) {
+                 out[0] = mask;
+                 memcpy(out + 1, records, sizeof(records));
+@@ -842,6 +861,10 @@
+     uint64_t sample[11] = {};
+     unsigned poll = ++self->fTouchPolls;
+     if (poll == 1) IOLog("Sumire ClearPad: poll started\n");
++    if (poll == 1 || poll == 1200) {
++        uint8_t l22[8] = {}, s4[8] = {};
++        clearpad_rails("poll", l22, s4);
++    }
+     int status = self->sampleClearPad(sample, 6);
+     if (status != 0) {
+         if (++self->fTouchErrors == 1 || poll % 1200 == 0)
+@@ -930,6 +953,9 @@
+ 	fQup = (volatile uint32_t *)ml_io_map(0xf9928000ULL, OP2_QUP2_SIZE);
+ 	fGcc = (volatile uint32_t *)ml_io_map(OP2_GCC_PHYS, OP2_GCC_SIZE);
+ 	fTlmm = (volatile uint32_t *)ml_io_map(OP2_TLMM_PHYS, OP2_TLMM_SIZE);
++    uint8_t l22[8] = {}, s4[8] = {};
++    if (probe == 2) clearpad_rails("before-load", l22, s4);
++    else {
+ 	volatile uint32_t *arb = (volatile uint32_t *)ml_io_map(0xfc4cf000ULL, 0x1000);
+ 	if (arb != NULL) {
+ 		const uint32_t version = rd(arb, 0);
+@@ -954,6 +980,7 @@
+ 			snapshot(0x1d44, "ClearPadS4Control", "ClearPadS4ReadStatus");
+ 		}
+ 	}
++    }
+ 	int status = -2;
+ 	if (fQup != NULL && fGcc != NULL && fTlmm != NULL) {
+ 		const uint32_t ahb = rd(fGcc, OP2_GCC_BLSP1_AHB_CBCR);
+@@ -983,6 +1010,20 @@
+ 			setProperty("ClearPadLoadVoteAck", acknowledged ? 1u : 0u, 32);
+ 			if (acknowledged)
+ 				IOSleep(10);
++            if (probe == 2) {
++                bool valid = clearpad_rails("after-load", l22, s4);
++                // Match the awake E6683 voltage selection before asking the RPM owner
++                // for the analog supply. S4 is shared and is only observed.
++                if (valid && acknowledged && l22[0] == 4 && l22[1] == 0x19 &&
++                    !(l22[6] & 0x80) && (s4[6] & 0x80)) {
++                    const uint32_t enableKey = 0x6e657773, enableValue = 1;
++                    bool ack = op2_rpm_request(OP2_RPM_SET_ACTIVE, OP2_RPM_RSC_LDOA,
++                        22, &enableKey, &enableValue, 1);
++                    IOSleep(10);
++                    IOLog("Sumire ClearPad: L22 enable vote ack=%u\n", unsigned(ack));
++                    clearpad_rails("after-enable", l22, s4);
++                }
++            }
+ 			/* Sony pinctrl drives GPIO109 high during reset and low when active. */
+ 			constexpr uint32_t resetCfg = OP2_TLMM_CFG(109);
+ 			constexpr uint32_t resetIo = OP2_TLMM_INOUT(109);
+@@ -1189,6 +1230,18 @@
+ 					if (calibration == 0 && (command & 2))
+ 						calibration = -7;
+ 				}
++                if (probe == 2) {
++                    clearpad_rails("after-cal", l22, s4);
++                    uint8_t query[21] = {};
++                    int idStatus = readRegister(functions.f01.query, query, sizeof(query));
++                    char product[11] = {};
++                    for (unsigned j = 0; j < 10; ++j) {
++                        unsigned ch = query[11 + j];
++                        product[j] = ch < 32 || ch > 126 ? '.' : char(ch);
++                    }
++                    IOLog("Sumire ClearPad: product=%s manufacturer=%02x rc=%d\n",
++                        product, query[0], idStatus);
++                }
+ 				setProperty("ClearPadCalibrationStatus", static_cast<uint32_t>(calibration), 32);
+                 if (probe == 2 && (init || reportStatus || attentionStatus || controlStatus || calibration ||
+                     fClearPadData != 7 || fClearPadAttention != 11))

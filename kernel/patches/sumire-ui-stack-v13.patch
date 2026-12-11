@@ -1,0 +1,135 @@
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -1971,12 +1971,16 @@
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
+ #include <sys/proc_internal.h>
++#include <kern/thread_call.h>
+ #include <kern/thread.h>
+ 
+ extern int hz;
+ extern void sumire_stack_task(task_t task, const char *name, int pid);
+ void sumire_stack_start(void);
+ int sumire_service_trace;
++static thread_call_t sumire_stall_call;
++static unsigned sumire_stall_sequence;
++void sumire_ui_stall_request(void);
+ 
+ static int
+ sumire_stack_sample(proc_t process, __unused void *context)
+@@ -1984,7 +1988,9 @@
+ 	char name[32];
+ 	int pid = proc_pid(process);
+ 	proc_name(pid, name, sizeof(name));
+-	if (!strcmp(name, "SpringBoard") || !strcmp(name, "backboardd") ||
++	if (context && strcmp(name, "SpringBoard") && strcmp(name, "backboardd") &&
++        strcmp(name, "Preferences")) return PROC_RETURNED;
++    if (context || !strcmp(name, "SpringBoard") || !strcmp(name, "backboardd") ||
+ 	    !strcmp(name, "profiled") || !strcmp(name, "securityd") ||
+ 	    !strcmp(name, "logd") || !strcmp(name, "accountsd") ||
+ 	    !strcmp(name, "lsd")) {
+@@ -1995,6 +2001,22 @@
+ 	return PROC_RETURNED;
+ }
+ 
++static void
++sumire_ui_stall_sample(__unused thread_call_param_t a, __unused thread_call_param_t b)
++{
++    unsigned id = ++sumire_stall_sequence;
++    printf("Sumire UI stacks begin %u\n", id);
++    proc_iterate(PROC_ALLPROCLIST, sumire_stack_sample, &id, NULL, NULL);
++    printf("Sumire UI stacks end %u\n", id);
++}
++
++void
++sumire_ui_stall_request(void)
++{
++    thread_call_t call = __atomic_load_n(&sumire_stall_call, __ATOMIC_ACQUIRE);
++    if (call) thread_call_enter(call);
++}
++
+ static void __attribute__((noreturn))
+ sumire_stack_thread(__unused void *context, __unused wait_result_t result)
+ {
+@@ -2013,7 +2035,14 @@
+ 	int enabled = 0;
+ 	thread_t thread;
+ 	PE_parse_boot_argn("sumire_ipc", &sumire_service_trace, sizeof(sumire_service_trace));
+-	if (PE_parse_boot_argn("sumire_stack", &enabled, sizeof(enabled)) && enabled == 1 &&
++	PE_parse_boot_argn("sumire_stack", &enabled, sizeof(enabled));
++    if (enabled == 2) {
++        thread_call_t call = thread_call_allocate_with_options(sumire_ui_stall_sample,
++            NULL, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
++        __atomic_store_n(&sumire_stall_call, call, __ATOMIC_RELEASE);
++        printf("Sumire UI stack sampler ready=%d\n", call != NULL);
++    }
++    if (enabled == 1 &&
+ 	    kernel_thread_start(sumire_stack_thread, NULL, &thread) == KERN_SUCCESS)
+ 		thread_deallocate(thread);
+ }
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -955,6 +955,9 @@
+ 	return true;
+ }
+ 
++#if defined(ARM64_BOARD_SUMIRE)
++extern "C" void sumire_ui_stall_request(void);
++#endif
+ extern "C" void sumire_fb_note_input(void);
+ void sumire_fb_note_input(void)
+ {
+@@ -1055,6 +1058,18 @@
+     }
+ 	IOLockUnlock(fb->fLock);
+ 	sender->setTimeoutUS(OP2_FB_VSYNC_US);
++    #if defined(ARM64_BOARD_SUMIRE)
++    // Workloop-only. Wait until userland has supplied its first frame.
++    static unsigned samples = 0;
++    static uint64_t lastSample = 0;
++    if (elapsed && !displayOff && inputs >= 4 && swaps == 0 && presents == 0 &&
++        op2_fb_present_count && samples < 4 &&
++        (!lastSample || now - lastSample >= (samples == 1 ? 4 : 30) * second)) {
++        lastSample = now;
++        ++samples;
++        sumire_ui_stall_request();
++    }
++#endif
+     if (elapsed)
+         IOLog("Sumire UI interval: ms=%llu input=%u submitted=%u present=%llu kicks=%llu off=%u\n",
+             elapsed / 19200, inputs, swaps, presents, kicks, unsigned(displayOff));
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -614,9 +614,10 @@
+ void
+ sumire_stack_task(task_t task, const char *name, int pid)
+ {
+-	struct {
+-		uint64_t pc, lr, sp, fp;
+-	} stacks[16];
++	/* Only one sampler mode runs per boot; callbacks serialize task visits. */
++	static struct {
++		uint64_t pc, lr, sp, fp, tid;
++	} stacks[96];
+ 
+ 	unsigned count = 0;
+ 	thread_t thread;
+@@ -625,6 +626,7 @@
+ 		arm_saved_state_t *state = find_user_regs(thread);
+ 		if (!state || !is_saved_state64(state))
+ 			continue;
++		stacks[count].tid = thread_tid(thread);
+ 		stacks[count].pc = get_saved_state_pc(state);
+ 		stacks[count].lr = get_saved_state_lr(state);
+ 		stacks[count].sp = get_saved_state_sp(state);
+@@ -664,8 +666,8 @@
+ 	for (unsigned i = 0; i < count; i++) {
+ 		char line[440];
+ 		uint64_t fp = stacks[i].fp;
+-		int n = snprintf(line, sizeof(line), "Sumire stack %s t%u pc=%llx lr=%llx sp=%llx bt:",
+-		    name, i, stacks[i].pc, stacks[i].lr, stacks[i].sp);
++		int n = snprintf(line, sizeof(line), "Sumire stack %s t%u tid=%llu pc=%llx lr=%llx sp=%llx bt:",
++		    name, i, stacks[i].tid, stacks[i].pc, stacks[i].lr, stacks[i].sp);
+ 		for (unsigned depth = 0; depth < 14 && fp && !(fp & 7u); depth++) {
+ 			uint64_t frame[2];
+ 			if (vm_map_read_user(map, fp, frame, sizeof(frame)) != KERN_SUCCESS)

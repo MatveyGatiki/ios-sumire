@@ -1,0 +1,7 @@
+--- a/iokit/Kernel/arm/OP2Digitizer.cpp
++++ b/iokit/Kernel/arm/OP2Digitizer.cpp
+@@ -1032,3 +1032,4 @@
+ 	if (homeUsage && tracked && tracked->setObject(homeUsage) && setProperty("PressCountUsagePairs", tracked)) {
++		setProperty("PressCountDoublePressTimeout", 350000ULL, 64);
+ 		setProperty("PressCountTrackingEnabled", kOSBooleanTrue);
+ 	}

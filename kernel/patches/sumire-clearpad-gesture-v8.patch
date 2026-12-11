@@ -1,0 +1,46 @@
+--- a/iokit/Kernel/arm/OP2I2C.cpp
++++ b/iokit/Kernel/arm/OP2I2C.cpp
+@@ -1070,6 +1070,7 @@
+ 				const uint16_t reportAddress = functions.f12.control + 7;
+ 				uint8_t report[5] = {static_cast<uint8_t>(reportAddress)};
+ 				int reportStatus = readRegister(reportAddress, report + 1, 4);
++				const unsigned reportBefore = reportStatus == 0 ? report[3] : 0xff;
+ 				if (reportStatus == 0) {
+ 					setProperty("ClearPadReportBefore", report[3], 32);
+ 					if (report[3] == 2) {
+@@ -1135,6 +1136,35 @@
+ 					}
+ 				}
+ 				setProperty("ClearPadControl23Status", static_cast<uint32_t>(controlStatus), 32);
++				if (probe == 2 && controlStatus == 0) {
++					const unsigned start = presence[0] ? 1 : 3;
++					// Sony's +0x0c is board-specific. Verify Ctrl27 independently
++					// so a different descriptor cannot turn this into a Ctrl28 write.
++					unsigned offset = 0;
++					for (unsigned index = 0; index <= 28 && index / 8 + start < size; ++index) {
++						if (!(presence[start + index / 8] & (1u << (index % 8)))) continue;
++						const uint16_t addr = functions.f12.control + offset++;
++						if (index == 27) {
++							uint8_t before = 0xff, after = 0xff;
++							int rc = readRegister(addr, &before, 1);
++							after = before;
++							if (!rc && addr == functions.f12.control + 0x0c &&
++							    reportStatus == 0 && report[3] == 0 && before == 1) {
++								rc = writeRegister(addr, 0);
++								if (!rc) rc = readRegister(addr, &after, 1);
++								if (!rc && after != 0) rc = -8;
++							}
++							IOLog("Sumire ClearPad: Ctrl27 addr=%x Sony=%x tap=%02x->%02x rc=%d\n",
++							    addr, functions.f12.control + 0x0c, before, after, rc);
++						} else if (index == 28) {
++							uint8_t fields = 0xff;
++							int rc = readRegister(addr, &fields, 1);
++							IOLog("Sumire ClearPad: Ctrl28 addr=%x fields=%02x rc=%d\n", addr, fields, rc);
++						}
++					}
++					IOLog("Sumire ClearPad: F12 report=%02x->%02x rc=%d F01 status=%02x ctrl=%02x irqmask=%02x\n",
++					    reportBefore, report[3], reportStatus, f01After[0], f01Control[0], f01Control[1]);
++				}
+ 				// Verify the function descriptor before issuing the Sony resume command.
+ 				uint8_t f54[6] = {};
+ 				int calibration = readRegister(0x01e9, f54, sizeof(f54));

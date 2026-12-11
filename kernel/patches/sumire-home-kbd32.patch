@@ -1,0 +1,55 @@
+--- a/iokit/Kernel/arm/OP2Digitizer.cpp
++++ b/iokit/Kernel/arm/OP2Digitizer.cpp
+@@ -76,13 +76,16 @@
+ };
+ 
+ struct IOHIDKeyboardRecord {
+-	uint32_t size;            /* 0x00: 0x18 (24 bytes) */
++	uint32_t size;            /* 0x00: 0x20 (32 bytes) */
+ 	uint32_t type;            /* 0x04: 0x03 (kIOHIDEventTypeKeyboard) */
+ 	uint32_t options;         /* 0x08: 0 */
+ 	uint32_t depth;           /* 0x0c: 0 */
+ 	uint16_t usagePage;       /* 0x10: 0x000c (Consumer) */
+ 	uint16_t usage;           /* 0x12: 0x0040 (Menu / Home Button) */
+ 	uint32_t down;            /* 0x14: 1 if pressed, 0 if released */
++	uint32_t reserved18;
++	uint8_t pressCount;       /* 0x1c in 16H81 */
++	uint8_t reserved1d[3];
+ };
+ 
+ struct IOHIDKeyboardPacket {
+@@ -93,8 +96,8 @@
+ static_assert(sizeof(struct IOHIDPacketHeader) == 28, "IOHIDPacketHeader size mismatch");
+ static_assert(sizeof(struct IOHIDDigitizerRecord) == 104, "IOHIDDigitizerRecord size mismatch");
+ static_assert(sizeof(struct IOHIDDigitizerPacket) == 236, "IOHIDDigitizerPacket size mismatch");
+-static_assert(sizeof(struct IOHIDKeyboardRecord) == 24, "IOHIDKeyboardRecord size mismatch");
+-static_assert(sizeof(struct IOHIDKeyboardPacket) == 52, "IOHIDKeyboardPacket size mismatch");
++static_assert(sizeof(struct IOHIDKeyboardRecord) == 32, "IOHIDKeyboardRecord size mismatch");
++static_assert(sizeof(struct IOHIDKeyboardPacket) == 60, "IOHIDKeyboardPacket size mismatch");
+ 
+ #pragma pack(push, 1)
+ struct IOHIDElementStruct {
+@@ -490,6 +493,7 @@
+ 	pkt.rec.usagePage = 0x000c; /* kHIDPage_Consumer */
+ 	pkt.rec.usage = 0x0040;     /* kHIDUsage_Csmr_Menu (Home Button) */
+ 	pkt.rec.down = down ? 1 : 0;
++	pkt.rec.pressCount = 1;
+ 
+ 	IOLockLock(fLock);
+ 	bool ok = fQueue->enqueue(&pkt, sizeof(pkt));
+@@ -1160,13 +1164,14 @@
+ 	pkt.rec.usagePage = 0x000c; /* kHIDPage_Consumer */
+ 	pkt.rec.usage = (uint16_t)usage;
+ 	pkt.rec.down = down ? 1 : 0;
++	pkt.rec.pressCount = 1;
+ 
+ 	IOLockLock(fLock);
+ 	bool ok = fQueue->enqueue(&pkt, sizeof(pkt));
+ 	IOLockUnlock(fLock);
+ 
+ 	if (ok) {
+-		IOLog("OP2 Buttons: posted key 0x%x %s [sender 0x%llx]\n",
++		IOLog("OP2 Buttons: posted key 0x%x %s [sender 0x%llx] kbd32\n",
+ 		    usage, down ? "DOWN" : "UP", fSenderID);
+ 	} else {
+ 		IOLog("OP2 Buttons: queue full, key event dropped\n");

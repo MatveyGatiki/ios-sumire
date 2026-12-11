@@ -1,0 +1,13 @@
+--- a/iokit/Kernel/arm/OP2Digitizer.cpp
++++ b/iokit/Kernel/arm/OP2Digitizer.cpp
+@@ -1029,3 +1029,10 @@
+ 	setProperty("Product", "OnePlus 2 Buttons");
++	OSNumber *homeUsage = OSNumber::withNumber(0x000c0040ULL, 32);
++	OSArray *tracked = OSArray::withCapacity(1);
++	if (homeUsage && tracked && tracked->setObject(homeUsage) && setProperty("PressCountUsagePairs", tracked)) {
++		setProperty("PressCountTrackingEnabled", kOSBooleanTrue);
++	}
++	OSSafeReleaseNULL(tracked);
++	OSSafeReleaseNULL(homeUsage);
+ 	setProperty("Manufacturer", "OnePlus");
+ 	setProperty("VendorID", 0x05c6ULL, 32);

@@ -1,0 +1,410 @@
+--- a/iokit/Kernel/arm/OP2I2C.cpp
++++ b/iokit/Kernel/arm/OP2I2C.cpp
+@@ -18,6 +18,8 @@
+ 
+ #if defined(ARM64_BOARD_CONFIG_MSM8994)
+ #include <IOKit/IOService.h>
++#include <IOKit/IOWorkLoop.h>
++#include <IOKit/IOTimerEventSource.h>
+ #include <IOKit/IOKitKeys.h>
+ #include <IOKit/IOLib.h>
+ #include <kern/clock.h>
+@@ -113,7 +115,14 @@
+ #if defined(ARM64_BOARD_SUMIRE)
+ public:
+ 	int sampleClearPad(uint64_t *out, unsigned mode);
+-	uint16_t fClearPadQuery;
++	IOWorkLoop *fTouchLoop;
++    IOTimerEventSource *fTouchTimer;
++    unsigned fTouchErrors;
++    int fTouchSlot;
++    unsigned fTouchX, fTouchY;
++    void stop(IOService *provider) APPLE_KEXT_OVERRIDE;
++    static void touchTick(OSObject *owner, IOTimerEventSource *timer);
++    uint16_t fClearPadQuery;
+ 	uint16_t fClearPadData;
+ 	uint16_t fClearPadAttention;
+ 	uint16_t fClearPadF01Control;
+@@ -234,12 +243,12 @@
+ OP2I2C::gccBranchOn(uint32_t cbcr)
+ {
+ 	uint32_t v = rd(fGcc, cbcr);
+-	IOLog("OP2I2C: GCC CBCR 0x%x before 0x%08x\n", cbcr, v);
++	
+ 	wr(fGcc, cbcr, v | OP2_GCC_CBCR_ENABLE);
+ 	for (int i = 0; i < 1000; i++) {
+ 		v = rd(fGcc, cbcr);
+ 		if ((v & OP2_GCC_CBCR_CLK_OFF) == 0) {
+-			IOLog("OP2I2C: GCC CBCR 0x%x on (0x%08x)\n", cbcr, v);
++			
+ 			return true;
+ 		}
+ 		IOSleep(1);
+@@ -701,6 +710,7 @@
+ extern "C" int
+ sumire_clearpad_sample(uint64_t *out, unsigned mode)
+ {
++	if (mode == 6) return -1;
+ 	return sumireClearPad ? sumireClearPad->sampleClearPad(out, mode) : -2;
+ }
+ 
+@@ -720,7 +730,23 @@
+ 			const uint8_t select[] = {0xff, static_cast<uint8_t>(address >> 8)};
+ 			return qupWrRd(0x2c, select, sizeof(select), NULL, 0);
+ 		};
+-		if (mode == 5) {
++		if (mode == 6) {
++            const uint8_t irqReg = static_cast<uint8_t>(fClearPadF01Data + 1);
++            const uint8_t attentionReg = static_cast<uint8_t>(fClearPadAttention);
++            const uint8_t dataReg = static_cast<uint8_t>(fClearPadData);
++            uint8_t irq = 0, bits[2] = {}, records[80] = {};
++            status = selectPage(fClearPadData);
++            if (status == 0) status = qupWrRd(0x2c, &irqReg, 1, &irq, 1);
++            if (status == 0) status = qupWrRd(0x2c, &attentionReg, 1, bits, 2);
++            unsigned mask = (bits[0] | (bits[1] << 8)) & 0x3ff;
++            unsigned slots = 0;
++            for (unsigned active = mask; active; active >>= 1) ++slots;
++            if (status == 0 && slots) status = qupWrRd(0x2c, &dataReg, 1, records, slots * 8);
++            if (status == 0) {
++                out[0] = mask;
++                memcpy(out + 1, records, sizeof(records));
++            }
++        } else if (mode == 5) {
+ 			const uint8_t reg = static_cast<uint8_t>(fClearPadAttention);
+ 			uint8_t mask[2] = {};
+ 			status = fClearPadAttention ? selectPage(fClearPadAttention) : -5;
+@@ -800,6 +826,65 @@
+ 	wr(fGcc, OP2_GCC_BLSP1_AHB_CBCR, ahb);
+ 	return status;
+ }
++void
++OP2I2C::touchTick(OSObject *owner, IOTimerEventSource *timer)
++{
++    OP2I2C *self = static_cast<OP2I2C *>(owner);
++    uint64_t sample[11] = {};
++    int status = self->sampleClearPad(sample, 6);
++    if (status != 0) {
++        if (++self->fTouchErrors == 1)
++            IOLog("Sumire ClearPad: read error %d\n", status);
++        if (self->fTouchErrors >= 3 && self->fTouchSlot >= 0) {
++            op2_digitizer_post(0, self->fTouchX, self->fTouchY, 0);
++            self->fTouchSlot = -1;
++        }
++        timer->setTimeoutMS(100);
++        return;
++    }
++    self->fTouchErrors = 0;
++    const uint8_t *records = reinterpret_cast<const uint8_t *>(sample + 1);
++    int slot = self->fTouchSlot;
++    if (slot >= 0 && (!(sample[0] & (1u << slot)) || records[slot * 8] != 1)) {
++        op2_digitizer_post(0, self->fTouchX, self->fTouchY, 0);
++        IOLog("Sumire ClearPad: up slot=%d\n", slot);
++        self->fTouchSlot = slot = -1;
++    }
++    for (int i = 0; slot < 0 && i < 10; ++i)
++        if ((sample[0] & (1u << i)) && records[i * 8] == 1) slot = i;
++    if (slot >= 0) {
++        const uint8_t *r = records + 8 * slot;
++        unsigned x = r[1] | (r[2] << 8), y = r[3] | (r[4] << 8);
++        if (x <= 1079 && y <= 1919) {
++            unsigned nx = x * 65535u / 1079, ny = y * 65535u / 1919;
++            if (self->fTouchSlot != slot || nx != self->fTouchX || ny != self->fTouchY) {
++                if (self->fTouchSlot < 0)
++                    IOLog("Sumire ClearPad: down slot=%d raw=%u,%u\n", slot, x, y);
++                op2_digitizer_post(1, nx, ny, r[5]);
++                self->fTouchSlot = slot;
++                self->fTouchX = nx;
++                self->fTouchY = ny;
++            }
++        }
++    }
++    timer->setTimeoutMS(slot >= 0 ? 16 : 25);
++}
++
++void
++OP2I2C::stop(IOService *provider)
++{
++    if (sumireClearPad == this) sumireClearPad = NULL;
++    if (fTouchTimer) {
++        fTouchTimer->disable();
++        fTouchTimer->cancelTimeout();
++        fTouchLoop->removeEventSource(fTouchTimer);
++        if (fTouchSlot >= 0) op2_digitizer_post(0, fTouchX, fTouchY, 0);
++        OSSafeReleaseNULL(fTouchTimer);
++    }
++    OSSafeReleaseNULL(fTouchLoop);
++    IOService::stop(provider);
++}
++
+ #endif
+ bool
+ OP2I2C::start(IOService *provider)
+@@ -810,7 +895,10 @@
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
+ 	uint32_t probe = 0;
+-	if (!PE_parse_boot_argn("sumire_touch_probe", &probe, sizeof(probe)) || probe != 1)
++	fTouchSlot = -1;
++    if (!PE_parse_boot_argn("stouch", &probe, sizeof(probe)))
++        PE_parse_boot_argn("sumire_touch_probe", &probe, sizeof(probe));
++    if (probe != 1 && probe != 2)
+ 		return false;
+ 
+ 	constexpr uint32_t qup6Clock = 0x08c8;
+@@ -904,7 +992,7 @@
+ 				fClearPadAttention = 0;
+ 				fClearPadF01Control = functions.f01.control;
+ 				fClearPadF01Data = functions.f01.data;
+-				sumireClearPad = this;
++				if (probe == 1) sumireClearPad = this;
+ 				setProperty("ClearPadF01Query", functions.f01.query, 32);
+ 				setProperty("ClearPadF01Data", functions.f01.data, 32);
+ 				setProperty("ClearPadF12Query", functions.f12.query, 32);
+@@ -986,6 +1074,11 @@
+ 						for (unsigned index = 0; index < 15; ++index)
+ 							offset += (dataPresence[start + index / 8] >> (index % 8)) & 1u;
+ 						fClearPadAttention = functions.f12.data + offset;
++                        // Only DATA0, if present, precedes DATA1.
++                        if (!(dataPresence[start] & 2u))
++                            attentionStatus = -5;
++                        else
++                            fClearPadData = functions.f12.data + (dataPresence[start] & 1u);
+ 						setProperty("ClearPadData15Address", fClearPadAttention, 32);
+ 					}
+ 				}
+@@ -1012,6 +1105,7 @@
+ 							setProperty("ClearPadControl23Address", address, 32);
+ 							setProperty("ClearPadControl23Objects", value[0], 32);
+ 							setProperty("ClearPadControl23Slots", value[1], 32);
++							if (probe == 2 && (!(value[0] & 1) || value[1] == 0 || value[1] > 10)) controlStatus = -5;
+ 						}
+ 					}
+ 				}
+@@ -1041,6 +1135,9 @@
+ 						calibration = -7;
+ 				}
+ 				setProperty("ClearPadCalibrationStatus", static_cast<uint32_t>(calibration), 32);
++                if (probe == 2 && (init || reportStatus || attentionStatus || controlStatus || calibration ||
++                    fClearPadData != 7 || fClearPadAttention != 11))
++                    status = -9;
+ 				const uint8_t pageZero[] = {0xff, 0};
+ 				qupWrRd(0x2c, pageZero, sizeof(pageZero), NULL, 0);
+ 			}
+@@ -1051,6 +1148,19 @@
+ 		wr(fGcc, OP2_GCC_BLSP1_AHB_CBCR, ahb);
+ 	}
+ 	setProperty("ClearPadProbeStatus", static_cast<uint32_t>(status), 32);
++    if (probe == 2 && status == 0) {
++        fTouchLoop = IOWorkLoop::workLoop();
++        fTouchTimer = IOTimerEventSource::timerEventSource(this, &OP2I2C::touchTick);
++        if (!fTouchLoop || !fTouchTimer || fTouchLoop->addEventSource(fTouchTimer) != kIOReturnSuccess) {
++            OSSafeReleaseNULL(fTouchTimer);
++            OSSafeReleaseNULL(fTouchLoop);
++            status = -10;
++        } else {
++            fTouchTimer->setTimeoutMS(30);
++        }
++    }
++    IOLog("Sumire ClearPad: mode=%u init=%d data=%x attention=%x\n",
++        probe, status, fClearPadData, fClearPadAttention);
+ 	registerService();
+ 	return true;
+ #else
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -249,6 +249,7 @@
+ 	OSArray      *fClients;
+ 	uint32_t      fSwapID;
+ 	bool          fConsolePaused;
++	uint8_t       fPresentRecord[OP2_FB_SWAP_REC_SIZE]; /* workloop-only */
+ 	uint8_t       fPending[OP2_FB_SWAP_REC_SIZE];     /* latest swap, not yet shown */
+ 	bool          fDirty;
+ 	uint32_t      fFlushTicks;      /* vsync ticks between panel copies */
+@@ -1067,17 +1068,17 @@
+ 		}
+ 		/* A newer frame is waiting: it overwrites the back buffer and is
+ 		 * kicked straight away below. */
+-		fFlipPending = false;
++		flipAndKick();
++		if (fPresentNow) fPresentNow->setTimeoutUS(1);
++		return;
+ 	}
+ 
+ 	uint8_t *rec = NULL;
+ 	IOLockLock(fLock);
+ 	if (fDirty) {
+-		rec = (uint8_t *)IOMallocData(OP2_FB_SWAP_REC_SIZE);
+-		if (rec != NULL) {
+-			memcpy(rec, fPending, OP2_FB_SWAP_REC_SIZE);
+-			fDirty = false;
+-		}
++		rec = fPresentRecord;
++		memcpy(rec, fPending, OP2_FB_SWAP_REC_SIZE);
++		fDirty = false;
+ 	}
+ 	IOLockUnlock(fLock);
+ 	if (rec == NULL) {
+@@ -1100,13 +1101,11 @@
+ 			fDirty = true;
+ 		}
+ 		IOLockUnlock(fLock);
+-		IOFreeData(rec, OP2_FB_SWAP_REC_SIZE);
+ 		return;
+ 	}
+ 	if (early) {
+ 		op2_fb_perf_early++;
+ 	}
+-	IOFreeData(rec, OP2_FB_SWAP_REC_SIZE);
+ 
+ 	IOLockLock(fLock);
+ 	if ((int32_t)(swapID - fCompletedSwapID) > 0) {
+@@ -1645,7 +1644,7 @@
+ 	}
+ 	op2_fb_last_direct_phys = direct_phys;
+ 
+-	bool directOK = direct_phys >= OP2_CARVEOUT_BASE &&
++	bool directOK = !fDoubleBuffer && direct_phys >= OP2_CARVEOUT_BASE &&
+ 	    (direct_phys + s->offset + (uint64_t)s->bytesPerRow * s->height) <= (OP2_CARVEOUT_BASE + OP2_CARVEOUT_SIZE) &&
+ 	    segLen >= (uint64_t)s->bytesPerRow * s->height &&
+ 	    s->width == fWidth && s->height == fHeight && fActivePipe != NULL;
+@@ -1685,7 +1684,7 @@
+ 				    shown_id, direct_phys, s->width, s->height, s->bytesPerRow, sDirectScanoutLogged);
+ 			}
+ 		}
+-	} else if (!fEarlyCopy && op2_fb_try_hwscale(this, s, direct_phys, segLen)) {
++	} else if (!fDoubleBuffer && !fEarlyCopy && op2_fb_try_hwscale(this, s, direct_phys, segLen)) {
+ 		/* VIG0 scales the surface straight to the panel: no CPU copy,
+ 		 * no back-buffer flip. Shared tail below releases, barriers, kicks. */
+ 	} else {
+@@ -1696,12 +1695,23 @@
+ 		 */
+ 		bool fullFrame = (s->width == 1242 && s->height == 2208) ||
+ 		    (s->width >= fWidth && s->height >= fHeight);
+-		uint32_t dstIdx = (fDoubleBuffer && fullFrame) ? (fFrontBuf ^ 1) : fFrontBuf;
++		uint32_t dstIdx = fDoubleBuffer ? (fFrontBuf ^ 1) : fFrontBuf;
+ 		uintptr_t dstPixels = fBufPixels[dstIdx] != 0 ? fBufPixels[dstIdx] : fPixels;
+ 		uint64_t dstPhys = fBufPhys[dstIdx] != 0 ? fBufPhys[dstIdx] : fPhys;
+ 
+-		uintptr_t src = s->kernelAddress();
+-		uint32_t bpe = s->bytesPerElement ? s->bytesPerElement : 4;
++		if (!dstPixels || !s->kernelAddress() || !s->memory || !s->width || !s->height ||
++            (s->bytesPerElement && s->bytesPerElement != 4) ||
++            (uint64_t)s->bytesPerRow < (uint64_t)s->width * 4 ||
++            (uint64_t)s->offset + (uint64_t)(s->height - 1) * s->bytesPerRow +
++                (uint64_t)s->width * 4 > s->memory->getLength()) {
++            if (s != fSurface) s->release();
++            return;
++        }
++        // A partial update must preserve the rest of the currently displayed frame.
++        if (fDoubleBuffer && !fullFrame)
++            memcpy((void *)dstPixels, (const void *)fPixels, (size_t)fRowBytes * fHeight);
++        uintptr_t src = s->kernelAddress();
++        uint32_t bpe = s->bytesPerElement ? s->bytesPerElement : 4;
+ 		if (src != 0 && op2_gpu_renders() && s->memory != NULL && s->offset < s->memory->getLength()) {
+ 			uint64_t len = (uint64_t)s->bytesPerRow * s->height;
+ 			if (s->offset + len > s->memory->getLength())
+@@ -1928,7 +1938,12 @@
+ bool
+ op2_fb_is_power_off(void)
+ {
+-	return (op2_fb_instance != NULL && op2_fb_instance->fPowerOff);
++	AppleCLCD *fb = op2_fb_instance;
++	if (!fb || !fb->fLock) return false;
++	IOLockLock(fb->fLock);
++	bool off = fb->fPowerOff;
++	IOLockUnlock(fb->fLock);
++	return off;
+ }
+ 
+ uint64_t
+--- a/iokit/Kernel/arm/OP2Battery.cpp
++++ b/iokit/Kernel/arm/OP2Battery.cpp
+@@ -78,6 +78,7 @@
+ 
+ extern "C" void op2_home_button_post(uint32_t down);
+ extern "C" bool sumire_power_button_post(bool down);
++extern "C" bool op2_fb_is_power_off(void);
+ 
+ class OP2Battery : public IOPMPowerSource {
+ 	OSDeclareDefaultStructors(OP2Battery);
+@@ -100,6 +101,10 @@
+     bool fCameraInitialized, fCameraDown, fCameraSample;
+     bool fPowerInitialized, fPowerSample, fPowerDown, fPowerReported;
+     void pollPowerButton();
++    void updatePanelLight(bool off);
++    bool fPanelLightDisabled;
++    bool fPanelVerify;
++    unsigned fPanelRetryTicks;
+     static void cameraTick(OSObject *, IOTimerEventSource *);
+ 	bool                fRunning;
+ 	bool                fReal;
+@@ -143,6 +148,9 @@
+     fCameraPolls = fCameraErrors = 0;
+     fLastFocus = -1;
+     fCameraInitialized = fCameraDown = fCameraSample = false;
++    fPanelLightDisabled = false;
++    fPanelVerify = false;
++    fPanelRetryTicks = 0;
+     fPowerInitialized = fPowerSample = fPowerDown = fPowerReported = false;
+ 	fRunning = false;
+ 	fReal = false;
+@@ -555,6 +563,42 @@
+ 		self->poll();
+ 		sender->setTimeoutMS(30000);
+ 	}
++}
++
++void
++OP2Battery::updatePanelLight(bool off)
++{
++    if (off == fPanelLightDisabled && !fPanelVerify) return;
++    if (fPanelRetryTicks) { --fPanelRetryTicks; return; }
++    // E6683 DT: PMI8994 SID3 WLED control @d800. Sony toggles only bit 7.
++    // Preserve string currents, boost configuration and brightness programmed by LK.
++    uint8_t before = 0, observed = 0;
++    if (spmiRead(3, 0xd846, &before, 1)) {
++        if (fPanelLightDisabled && off && !(before & 0x80)) {
++            fPanelVerify = false;
++            IOLog("Sumire WLED: off verified on retry\n");
++            return;
++        }
++        if (off && !(before & 0x80)) {
++            // Another owner already turned it off. Do not claim its wake.
++            fPanelRetryTicks = 50;
++            return;
++        }
++        uint8_t wanted = off ? (before & 0x7f) : (before | 0x80);
++        if (spmiWrite(3, 0xd846, &wanted, 1)) {
++            // Keep ownership even if confirmation fails, so wake can restore the lamp.
++            if (off) fPanelLightDisabled = true;
++            fPanelVerify = true;
++            if (spmiRead(3, 0xd846, &observed, 1) && ((observed ^ wanted) & 0x80) == 0) {
++                fPanelLightDisabled = off;
++                fPanelVerify = false;
++                IOLog("Sumire WLED: %s readback=%02x\n", off ? "off" : "on", observed);
++                return;
++            }
++        }
++    }
++    fPanelRetryTicks = 50;
++    IOLog("Sumire WLED: transition to %s unconfirmed\n", off ? "off" : "on");
+ }
+ 
+ void
+@@ -631,6 +675,7 @@
+         }
+     }
+     self->pollPowerButton();
++    self->updatePanelLight(op2_fb_is_power_off());
+     uint8_t focus = 0, status = 0;
+     bool focusOk = self->spmiRead(0, 0xc408, &focus, 1);
+     bool snapOk = self->spmiRead(0, 0xc308, &status, 1);
+@@ -748,6 +793,8 @@
+ 		return kIOReturnBadArgument;
+ 	}
+ 	self->fRunning = false;
++    self->fPanelRetryTicks = 0;
++    self->updatePanelLight(false);
+     if (self->fCameraTimer) {
+         self->fCameraTimer->cancelTimeout();
+         self->fCameraTimer->disable();

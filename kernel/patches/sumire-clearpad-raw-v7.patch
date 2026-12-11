@@ -1,0 +1,75 @@
+--- a/iokit/Kernel/arm/OP2I2C.cpp
++++ b/iokit/Kernel/arm/OP2I2C.cpp
+@@ -118,6 +118,9 @@
+ 	IOWorkLoop *fTouchLoop;
+     IOTimerEventSource *fTouchTimer;
+     unsigned fTouchErrors;
++    unsigned fTouchPolls, fTouchLastTrace, fTouchLastSignature;
++    uint32_t fTouchLastMask;
++    uint8_t fTouchLastIrq, fTouchLastPin;
+     int fTouchSlot;
+     unsigned fTouchX, fTouchY;
+     void stop(IOService *provider) APPLE_KEXT_OVERRIDE;
+@@ -735,13 +738,19 @@
+             const uint8_t attentionReg = static_cast<uint8_t>(fClearPadAttention);
+             const uint8_t dataReg = static_cast<uint8_t>(fClearPadData);
+             uint8_t irq = 0, bits[2] = {}, records[80] = {};
+-            status = selectPage(fClearPadData);
++            fTouchLastPin = rd(fTlmm, OP2_TLMM_INOUT(42)) & 1u;
++            status = selectPage(fClearPadF01Data);
+             if (status == 0) status = qupWrRd(0x2c, &irqReg, 1, &irq, 1);
++            if (status == 0 && (fClearPadF01Data >> 8) != (fClearPadData >> 8))
++                status = selectPage(fClearPadData);
+             if (status == 0) status = qupWrRd(0x2c, &attentionReg, 1, bits, 2);
+             unsigned mask = (bits[0] | (bits[1] << 8)) & 0x3ff;
+             unsigned slots = 0;
+             for (unsigned active = mask; active; active >>= 1) ++slots;
+-            if (status == 0 && slots) status = qupWrRd(0x2c, &dataReg, 1, records, slots * 8);
++            // Inspect slot zero even when DATA15 is clear. Only DATA15 authorizes HID events.
++            if (status == 0) status = qupWrRd(0x2c, &dataReg, 1, records, slots ? slots * 8 : 8);
++            fTouchLastMask = bits[0] | (bits[1] << 8);
++            fTouchLastIrq = irq;
+             if (status == 0) {
+                 out[0] = mask;
+                 memcpy(out + 1, records, sizeof(records));
+@@ -831,9 +840,11 @@
+ {
+     OP2I2C *self = static_cast<OP2I2C *>(owner);
+     uint64_t sample[11] = {};
++    unsigned poll = ++self->fTouchPolls;
++    if (poll == 1) IOLog("Sumire ClearPad: poll started\n");
+     int status = self->sampleClearPad(sample, 6);
+     if (status != 0) {
+-        if (++self->fTouchErrors == 1)
++        if (++self->fTouchErrors == 1 || poll % 1200 == 0)
+             IOLog("Sumire ClearPad: read error %d\n", status);
+         if (self->fTouchErrors >= 3 && self->fTouchSlot >= 0) {
+             op2_digitizer_post(0, self->fTouchX, self->fTouchY, 0);
+@@ -844,6 +855,19 @@
+     }
+     self->fTouchErrors = 0;
+     const uint8_t *records = reinterpret_cast<const uint8_t *>(sample + 1);
++    unsigned observed = 0;
++    while (observed < 9 && sample[0] && !(sample[0] & (1u << observed))) ++observed;
++    const uint8_t *raw = records + observed * 8;
++    unsigned signature = self->fTouchLastMask | (unsigned(raw[0]) << 16) |
++        (unsigned(self->fTouchLastIrq) << 24);
++    if (poll == 1 || poll % 1200 == 0 ||
++        (signature != self->fTouchLastSignature && poll - self->fTouchLastTrace >= 4)) {
++        IOLog("Sumire ClearPad: poll=%u irq=%02x pin=%u mask=%04x slot=%u raw=%02x %02x %02x %02x %02x %02x %02x %02x\n",
++            poll, self->fTouchLastIrq, self->fTouchLastPin, self->fTouchLastMask, observed,
++            raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]);
++        self->fTouchLastSignature = signature;
++        self->fTouchLastTrace = poll;
++    }
+     int slot = self->fTouchSlot;
+     if (slot >= 0 && (!(sample[0] & (1u << slot)) || records[slot * 8] != 1)) {
+         op2_digitizer_post(0, self->fTouchX, self->fTouchY, 0);
+@@ -896,6 +920,7 @@
+ #if defined(ARM64_BOARD_SUMIRE)
+ 	uint32_t probe = 0;
+ 	fTouchSlot = -1;
++    fTouchPolls = fTouchErrors = fTouchLastTrace = fTouchLastSignature = 0;
+     if (!PE_parse_boot_argn("stouch", &probe, sizeof(probe)))
+         PE_parse_boot_argn("sumire_touch_probe", &probe, sizeof(probe));
+     if (probe != 1 && probe != 2)

@@ -1,0 +1,44 @@
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -1096,14 +1096,10 @@
+ 	IOLockUnlock(fb->fLock);
+ 	sender->setTimeoutUS(OP2_FB_VSYNC_US);
+     #if defined(ARM64_BOARD_SUMIRE)
+-    // Workloop-only. Wait until userland has supplied its first frame.
+-    static unsigned samples = 0;
+-    static uint64_t lastSample = 0;
+-    if (elapsed && !displayOff && inputs >= 4 && swaps == 0 && presents == 0 &&
+-        op2_fb_present_count && samples < 4 &&
+-        (!lastSample || now - lastSample >= (samples == 1 ? 4 : 30) * second)) {
++    static uint64_t lastSample;
++    if (elapsed && !displayOff && inputs && swaps == 0 && presents == 0 &&
++        op2_fb_present_count && (!lastSample || now - lastSample >= 3 * second)) {
+         lastSample = now;
+-        ++samples;
+         sumire_ui_stall_request();
+     }
+ #endif
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -1994,6 +1994,7 @@
+ 	char name[32];
+ 	int pid = proc_pid(process);
+ 	proc_name(pid, name, sizeof(name));
++	if (context == &sumire_stall_sequence && strcmp(name, "backboardd") && strcmp(name, "SpringBoard")) return PROC_RETURNED;
+ 	if (context && strcmp(name, "SpringBoard") && strcmp(name, "backboardd") &&
+         strcmp(name, "Preferences") &&
+         (context != &sumire_volume_step || (strcmp(name, "mediaserverd") &&
+@@ -2018,9 +2019,10 @@
+ sumire_ui_stall_sample(__unused thread_call_param_t a, __unused thread_call_param_t b)
+ {
+     unsigned id = ++sumire_stall_sequence;
+-    printf("Sumire UI stacks begin %u\n", id);
+-    proc_iterate(PROC_ALLPROCLIST, sumire_stack_sample, &id, NULL, NULL);
+-    printf("Sumire UI stacks end %u\n", id);
++    uint64_t start = mach_absolute_time();
++    printf("Sumire UI stacks begin %u tick=%llu\n", id, start);
++    proc_iterate(PROC_ALLPROCLIST, sumire_stack_sample, &sumire_stall_sequence, NULL, NULL);
++    printf("Sumire UI stacks end %u tick=%llu\n", id, mach_absolute_time());
+ }
+ 
+ void

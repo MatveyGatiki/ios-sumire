@@ -1,0 +1,10 @@
+# Load into a clean LLDB session after attaching to securityd and resolving shared-cache modules.
+
+# securityd
+command script import sumire_lldb.py
+breakpoint set --hardware --shlib libc++abi.dylib --name __cxa_throw
+breakpoint command add -F sumire_lldb.cpp_throw 1
+breakpoint set --hardware --shlib libobjc.A.dylib --name objc_exception_throw
+breakpoint command add -F sumire_lldb.objc_throw 2
+breakpoint set --hardware --shlib libc++abi.dylib --name __cxa_rethrow
+breakpoint command add -F sumire_lldb.cpp_rethrow 3

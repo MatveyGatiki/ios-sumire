@@ -1,0 +1,96 @@
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -251,7 +251,9 @@
+ 	bool          fConsolePaused;
+ 	uint8_t       fPresentRecord[OP2_FB_SWAP_REC_SIZE]; /* workloop-only */
+ 	uint8_t       fPending[OP2_FB_SWAP_REC_SIZE];     /* latest swap, not yet shown */
+-	bool          fDirty;
++	uint64_t fGestureLastInput, fGestureStart, fGesturePresents, fGestureKicks;
++    unsigned fGestureEvents, fGestureSwaps;
++    bool          fDirty;
+ 	uint32_t      fFlushTicks;      /* vsync ticks between panel copies */
+ 	bool          fPowerOff;        /* RequestPowerChange(0) */
+ 	uint32_t      fFadeStep;        /* fade-out steps done while off */
+@@ -953,6 +955,17 @@
+ 	return true;
+ }
+ 
++extern "C" void sumire_fb_note_input(void);
++void sumire_fb_note_input(void)
++{
++    AppleCLCD *fb = op2_fb_instance;
++    if (!fb || !fb->fLock) return;
++    IOLockLock(fb->fLock);
++    fb->fGestureLastInput = mach_absolute_time();
++    ++fb->fGestureEvents;
++    IOLockUnlock(fb->fLock);
++}
++
+ void
+ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ {
+@@ -1015,9 +1028,37 @@
+ 		client->notify(OP2_FB_NOTIFY_VSYNC, values, 6);
+ 	}
+ 	bool flush = fb->fDirty && (count % fb->fFlushTicks) == 0;
++    // The framebuffer workloop owns the present/kick counters. Count each interval
++    // in actual timer ticks; keep three seconds of tail for delayed submissions.
++    constexpr uint64_t second = 19200000;
++    uint64_t elapsed = 0, presents = 0, kicks = 0;
++    unsigned inputs = 0, swaps = 0;
++    bool displayOff = fb->fPowerOff;
++    if (fb->fGestureLastInput) {
++        if (!fb->fGestureStart) {
++            fb->fGestureStart = now;
++            fb->fGesturePresents = op2_fb_present_count;
++            fb->fGestureKicks = op2_fb_kick_count;
++        } else if (now - fb->fGestureStart >= second) {
++            elapsed = now - fb->fGestureStart;
++            inputs = fb->fGestureEvents;
++            swaps = fb->fGestureSwaps;
++            presents = op2_fb_present_count - fb->fGesturePresents;
++            kicks = op2_fb_kick_count - fb->fGestureKicks;
++            fb->fGestureEvents = fb->fGestureSwaps = 0;
++            fb->fGesturePresents = op2_fb_present_count;
++            fb->fGestureKicks = op2_fb_kick_count;
++            fb->fGestureStart = now;
++            if (now >= fb->fGestureLastInput && now - fb->fGestureLastInput >= 3 * second)
++                fb->fGestureStart = fb->fGestureLastInput = 0;
++        }
++    }
+ 	IOLockUnlock(fb->fLock);
+ 	sender->setTimeoutUS(OP2_FB_VSYNC_US);
+-	if (flush) {
++    if (elapsed)
++        IOLog("Sumire UI interval: ms=%llu input=%u submitted=%u present=%llu kicks=%llu off=%u\n",
++            elapsed / 19200, inputs, swaps, presents, kicks, unsigned(displayOff));
++    if (flush) {
+ 		fb->presentPending();   /* safety net; SwapEnd normally presents at once */
+ 	}
+ }
+@@ -1245,6 +1286,7 @@
+ 	memcpy(fPending, rec, OP2_FB_SWAP_REC_SIZE);
+ 	fDirty = true;
+ 	fLastSwapEndID = get32(rec, 0x40);
++	if (fGestureLastInput) ++fGestureSwaps;
+ 	IOLockUnlock(fLock);
+ 	if (fPresentNow != NULL && fFlushTicks <= 1) {
+ 		fPresentNow->setTimeoutUS(1);
+--- a/iokit/Kernel/arm/OP2Digitizer.cpp
++++ b/iokit/Kernel/arm/OP2Digitizer.cpp
+@@ -378,9 +378,15 @@
+ 	}
+ }
+ 
++#if defined(ARM64_BOARD_SUMIRE)
++extern "C" void sumire_fb_note_input(void);
++#endif
+ extern "C" void
+ op2_digitizer_post(uint32_t touchDown, uint32_t x_fp16, uint32_t y_fp16, uint32_t z_raw)
+ {
++#if defined(ARM64_BOARD_SUMIRE)
++    sumire_fb_note_input();
++#endif
+ 	if (gOP2Digitizer != NULL) {
+ 		gOP2Digitizer->postDigitizerEvent(touchDown, x_fp16, y_fp16, z_raw, true);
+ 	}

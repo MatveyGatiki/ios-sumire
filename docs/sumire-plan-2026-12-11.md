@@ -172,6 +172,17 @@ node cli.mjs gpu-issue-add xperia-z5-dual "..." --kind gpu-fault ...
 Без публичного источника обновление делать нельзя — сначала push
 (см. «Решения» ниже). Картинки и видео — только после отдельного «да».
 
+Записано 2026-12-11: `boot`, `touch`, `battery` — `works`; `camera`, `metal`,
+`gpu`, `audio` — `in-progress`; `sensors` — `broken`; репозиторий переведён на
+ветку `consolidated-2026-12-11`, добавлена линия `fork-of dipa-studio/ios-sweet`,
+GPU-стоп занесён как `gpu-fault` (id 29). Все источники — `STATE.md` на коммите
+`1edb55f`.
+
+Важно для следующих сессий: запись через `cli.mjs` на этом трекере падает
+(`ClientHttp2Stream` — прокси рвёт HTTP/2 с телом). Чтение работает, запись
+делать `curl --http1.1` по `/api/openapi.json` с токеном из
+`~/.config/iosonand/tokens.json`.
+
 ## 7. Риски
 
 - `fastboot boot` ничего не стирает, но установка тома iOS в `userdata`

@@ -1,0 +1,12 @@
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -3266,6 +3266,9 @@
+             else if (!strcmp(p->p_comm,"mediaserverd")) sumire_ui_abort(4);
+             else if (!strcmp(p->p_comm,"PhotosWidget")) sumire_ui_abort(5);
+             else if (!strcmp(p->p_comm,"itunescloudd")) sumire_ui_abort(6);
++            else if (!strcmp(p->p_comm,"Calculator")) sumire_ui_abort(7);
++            else if (!strcmp(p->p_comm,"Contacts")) sumire_ui_abort(8);
++            else if (!strcmp(p->p_comm,"Stocks")) sumire_ui_abort(9);
+         }
+ 		extern int sumire_service_trace;
+ 		extern void sumire_stack_task(task_t task, const char *name, int pid);

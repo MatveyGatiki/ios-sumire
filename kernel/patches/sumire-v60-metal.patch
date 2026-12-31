@@ -1,0 +1,66 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -565,15 +565,25 @@
+ /* One mobile child on the audio test image only. The system launch cache
+  * may not list the new job. Do not start a second probe if launchd did. */
+ static void
+-s59_audio_child(void)
++s60_audio_child(unsigned attempt)
+ {
+     char message[80];
+     uint32_t ready=0;
+     size_t bytes=sizeof(ready);
+     if (sysctlbyname("kern.sumire_tone",&ready,&bytes,NULL,0) || bytes!=sizeof(ready))
+         return;
++    /* The v59 check preceded even the first UI presentation. Keep
++     * a single delayed chain and recheck only a still-pending gate. */
++    if (ready==0 && getuid()==501 && geteuid()==501 && attempt<90) {
++        if (attempt==0) kernelLog("V60 tone waiting");
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),
++            dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
++                s60_audio_child(attempt+1);
++            });
++        return;
++    }
+     if (getuid()!=501 || geteuid()!=501 || ready!=58) {
+-        snprintf(message,sizeof(message),"V59 tone gate=%u mobile=%d",
++        snprintf(message,sizeof(message),"V60 tone gate=%u mobile=%d",
+                  ready,getuid()==501 && geteuid()==501);
+         kernelLog(message);
+         return;
+@@ -588,7 +598,7 @@
+         if (!err) err=posix_spawn(&child,argv[0],NULL,&attr,argv,env);
+         posix_spawnattr_destroy(&attr);
+     }
+-    snprintf(message,sizeof(message),"V59 tone spawn=%d",err);
++    snprintf(message,sizeof(message),"V60 tone spawn=%d",err);
+     kernelLog(message);
+     if (err) return;
+     int status=0;
+@@ -596,7 +606,7 @@
+     do { got=waitpid(child,&status,0); } while (got<0 && errno==EINTR);
+     int code=got<0 ? -errno : WIFEXITED(status) ? WEXITSTATUS(status) :
+              WIFSIGNALED(status) ? 128+WTERMSIG(status) : -1;
+-    snprintf(message,sizeof(message),"V59 tone exit=%d",code);
++    snprintf(message,sizeof(message),"V60 tone exit=%d",code);
+     kernelLog(message);
+ }
+ static void
+@@ -608,7 +618,7 @@
+     dispatch_once(&once,^{
+         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,16*NSEC_PER_SEC),
+             dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+-                s59_audio_child();
++                s60_audio_child(0);
+             });
+         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC),
+             dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+@@ -653,7 +663,7 @@
+ 	gMtl = d;
+ 	op2_trace("G GPU rendering through op2mtl (%.60s)", M.device_name(d));
+     char version[112];
+-    snprintf(version, sizeof version, "V59 plugin=38 %.24s capture=off pso=64", getprogname());
++    snprintf(version, sizeof version, "V60 plugin=39 %.24s capture=off pso=64", getprogname());
+     kernelLog(version);
+     sumireAudioSchedule();
+ 

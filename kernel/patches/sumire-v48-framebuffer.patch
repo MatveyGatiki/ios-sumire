@@ -1,0 +1,69 @@
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -824,7 +824,7 @@
+     PE_parse_boot_argn("sumire_stack", &stackMode, sizeof(stackMode));
+     fLab = (stackMode == 4);
+     if (fLab) s45_mmcc=mmcc;
+-    if (fLab) IOLog("Sumire v47: display lab, A filter=0 samples=1 pace=V read=W tx=F use=I check=X panel=E sync=1\n");
++    if (fLab) IOLog("Sumire v48: display lab, A filter=0 samples=1 pace=V read=W tx=F use=I check=X panel=E sync=1\n");
+ 	fVsync->setTimeoutUS(OP2_FB_VSYNC_US);
+ 
+ 	IOLog("OP2 FB: fPixels=0x%lx fPhys=0x%llx %ux%u stride=%u\n",
+@@ -2779,6 +2779,40 @@
+ #endif
+ }
+ 
++/* A completed physical press only. All writers run under the display
++ * lock, after the HID enqueue. Bit zero is direction, the rest is time. */
++static uint64_t s48_click, s48_begin;
++static unsigned s48_held;
++static void
++s48_edge(unsigned key, bool down, uint64_t tick, bool ready)
++{
++    unsigned bit=key==0xe9 ? 1u : key==0xea ? 2u : 0u;
++    if (!ready || !bit) {
++        s48_begin=0;
++        s48_held=0;
++        __atomic_store_n(&s48_click,0ULL,__ATOMIC_RELEASE);
++        return;
++    }
++    if (down) {
++        __atomic_store_n(&s48_click,0ULL,__ATOMIC_RELEASE);
++        s48_begin=s48_held ? 0 : tick;
++        s48_held|=bit;
++        return;
++    }
++    if (!(s48_held & bit)) return;
++    s48_held&=~bit;
++    if (!s48_held && s48_begin && tick>=s48_begin &&
++        tick-s48_begin>=15*19200ULL && tick-s48_begin<=450*19200ULL &&
++        s48_begin<=(~0ULL>>1))
++        __atomic_store_n(&s48_click,(s48_begin<<1)|(bit==1),__ATOMIC_RELEASE);
++    s48_begin=0;
++}
++extern "C" uint64_t sumire_volume_click(void);
++uint64_t sumire_volume_click(void)
++{
++    return __atomic_load_n(&s48_click,__ATOMIC_ACQUIRE);
++}
++
+ extern "C" void sumire_fb_note_input(unsigned key, bool down, uint64_t stamp);
+ void sumire_fb_note_input(unsigned key, bool down, uint64_t stamp)
+ {
+@@ -2795,6 +2829,8 @@
+         }
+         ++fb->fGestureEvents;
+     }
++    if (key && fb->fLab)
++        s48_edge(key,down,stamp,!fb->fPowerOff && !fb->fWakeAt && !fb->fNeedBlank);
+     bool edge = key || down != fb->fFingerDown;
+     if (!key) fb->fFingerDown = down;
+     bool lab = fb->fLab;
+@@ -4570,6 +4606,7 @@
+             bool change = off != fFB->fPowerOff;
+             if (change) {
+                 fFB->fPowerOff = off;
++                if (fFB->fLab) s48_edge(0,false,tick,false);
+                 if (fFB->fLab) s45_invalidate();
+                 fFB->fFadeStep = 0;
+                 if (off) {

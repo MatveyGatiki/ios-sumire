@@ -1,0 +1,16 @@
+--- a/bsd/kern/kdebug.c
++++ b/bsd/kern/kdebug.c
+@@ -1725,8 +1725,11 @@
+ void
+ sumire_tone_ready(void)
+ {
+-    if (sumire_audio_lab_enabled())
+-        __atomic_store_n(&s58_ready_at, mach_absolute_time()+57600000ULL, __ATOMIC_RELEASE);
++    if (sumire_audio_lab_enabled()) {
++        uint64_t at=mach_absolute_time()+57600000ULL;
++        __atomic_store_n(&s58_ready_at,at,__ATOMIC_RELEASE);
++        printf("Sumire tone due=%llu\n",at);
++    }
+ }
+ static int
+ s58_status SYSCTL_HANDLER_ARGS

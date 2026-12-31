@@ -1,0 +1,209 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -188,7 +188,7 @@
+     size_t n=3*sizeof(uint64_t);
+     return !sysctlbyname("kern.sumire_click",pair,&n,NULL,0) && n==3*sizeof(uint64_t);
+ }
+-/* Sumire v49, only in SpringBoard, short keys from a verified audio lab.
++/* Sumire v50, only in SpringBoard, short keys from a verified audio lab.
+  * Resolve selectors by encoding, with no IMP replacements. All AV calls
+  * run on one worker, all SpringBoard UI calls on its main queue. */
+ @protocol S48UI
+@@ -234,7 +234,7 @@
+ s48_log(uint64_t key,unsigned kind,unsigned level,unsigned code)
+ {
+     char out[120];
+-    snprintf(out,sizeof out,"V49 hud tick=%llu key=%llu kind=%u level=%u code=%u",
++    snprintf(out,sizeof out,"V50 hud tick=%llu key=%llu kind=%u level=%u code=%u",
+         mach_absolute_time(),key>>1,kind,level,code);
+     kernelLog(out);
+ }
+@@ -308,6 +308,110 @@
+ - (NSUInteger)presentingEdge;
+ - (void)presentAnimated:(BOOL)animated;
+ @end
++/* Only inside the current, unlocked Control Center. Reuse UIKit's own
++ * slider clip, so its height follows the real value and hit testing stays
++ * with the existing controls. No process-wide accessibility preference. */
++#import <CoreGraphics/CGGeometry.h>
++@protocol S50Corners
++@property(nonatomic) CGFloat cornerRadius;
++@end
++@protocol S50View <NSObject>
++@property(nonatomic,readonly) id<S50Corners> layer;
++@property(nonatomic,readonly) NSArray *subviews;
++@property(nonatomic,readonly) id window;
++@property(nonatomic,readonly,getter=isHidden) BOOL hidden;
++@property(nonatomic,readonly) CGRect bounds;
++@property(nonatomic) BOOL clipsToBounds;
++@property(nonatomic) id backgroundColor;
++- (BOOL)isDescendantOfView:(id)parent;
++@end
++@protocol S50Panel
+++ (id)sharedApplication;
+++ (id)colorWithWhite:(CGFloat)white alpha:(CGFloat)alpha;
++- (NSArray *)windows;
++- (id<S50View>)normalStateBackgroundView;
++- (id<S50View>)_continuousValueClippingView;
++- (id)overlayViewController;
++- (id<S50View>)viewIfLoaded;
++@end
++
++struct s50_tiles {
++    Class module, slider, button;
++    unsigned seen, tiles, bars, fills, dots;
++};
++static void
++s50_visit(id<S50View> v, struct s50_tiles *s, unsigned depth, BOOL inside)
++{
++    if (!v || depth>30 || s->seen>=1600) return;
++    ++s->seen;
++    Class<S50Panel> color=(Class<S50Panel>)objc_getClass("UIColor");
++    if ([v isKindOfClass:s->module]) {
++        inside=YES;
++        ++s->tiles;
++        if (v.layer.cornerRadius<=0) v.layer.cornerRadius=16;
++        v.backgroundColor=[color colorWithWhite:0.065 alpha:0.70];
++    } else if (inside && [v isKindOfClass:s->slider]) {
++        ++s->bars;
++        if (S48_CHECK(v,_continuousValueClippingView,"@16@0:8")) {
++            id<S50View> clip=[(id<S50Panel>)v _continuousValueClippingView];
++            if (clip && clip!=v && [clip isDescendantOfView:v]) {
++                if (v.layer.cornerRadius<=0) v.layer.cornerRadius=16;
++                v.clipsToBounds=YES;
++                clip.backgroundColor=[color colorWithWhite:1 alpha:0.91];
++                ++s->fills;
++            }
++        }
++    } else if (inside && [v isKindOfClass:s->button] &&
++               S48_CHECK(v,normalStateBackgroundView,"@16@0:8")) {
++        id<S50View> dot=[(id<S50Panel>)v normalStateBackgroundView];
++        if (dot && dot!=v && [dot isDescendantOfView:v]) {
++            CGSize d=dot.bounds.size;
++            if (d.width>0 && d.width<=100 && d.height==d.width) {
++                dot.layer.cornerRadius=d.width*0.5;
++                dot.backgroundColor=[color colorWithWhite:1 alpha:0.22];
++                ++s->dots;
++            }
++        }
++    }
++    for (id<S50View> child in v.subviews) s50_visit(child,s,depth+1,inside);
++}
++
++static void
++s50_after(id<S49Center> cc,id<S49Center> guard,uint64_t stroke)
++{
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,420*NSEC_PER_MSEC),
++        dispatch_get_main_queue(),^{
++        unsigned path=0;
++        struct s50_tiles s={objc_getClass("CCUIContentModuleContainerView"),
++            objc_getClass("CCUIModuleSliderView"),objc_getClass("CCUIRoundButton"),0,0,0,0,0};
++        @try {
++            if ([guard isUILocked] || ![cc isVisible] || !s.module ||
++                mach_absolute_time()-stroke>2400*19200ULL) path=4;
++            else if (S48_CHECK(cc,overlayViewController,"@16@0:8")) {
++                id<S50Panel> controller=[(id<S50Panel>)cc overlayViewController];
++                if (S48_CHECK(controller,viewIfLoaded,"@16@0:8")) {
++                    id<S50View> root=[controller viewIfLoaded];
++                    if (root.window) { path=1; s50_visit(root,&s,0,NO); }
++                }
++            }
++            if (!s.tiles && path!=4) {
++                Class<S50Panel> cls=(Class<S50Panel>)objc_getClass("UIApplication");
++                id<S50Panel> ui=[cls sharedApplication];
++                Class window=objc_getClass("SBControlCenterWindow");
++                for (id<S50View> w in [ui windows]) {
++                    if (w.hidden || ![w isKindOfClass:window]) continue;
++                    path=2;
++                    s50_visit(w,&s,0,NO);
++                }
++            }
++        } @catch (__unused NSException *e) { path=3; }
++        char line[128];
++        snprintf(line,sizeof line,"V50 panel end=%llu path=%u views=%u tiles=%u bars=%u fills=%u dots=%u",
++            stroke,path,s.seen,s.tiles,s.bars,s.fills,s.dots);
++        kernelLog(line);
++    });
++}
++
+ static unsigned
+ s49_open(uint64_t stroke,unsigned *flags,unsigned *edge)
+ {
+@@ -341,6 +445,7 @@
+     if (!s48_read(pair) || pair[2]!=stroke || [guard isUILocked] ||
+         ![ui isShowingHomescreen] || [cc isPresentedOrDismissing]) return 9;
+     [cc presentAnimated:YES];
++    s50_after(cc,guard,stroke);
+     return [cc isVisible] || [cc isPresentedOrDismissing] ? 10 : 11;
+ }
+ static void
+@@ -354,7 +459,7 @@
+         @try { code=s49_open(stroke,&flags,&edge); }
+         @catch (__unused NSException *e) {}
+         char line[112];
+-        snprintf(line,sizeof line,"V49 center tick=%llu end=%llu edge=%u flags=%u code=%u",
++        snprintf(line,sizeof line,"V50 center tick=%llu end=%llu edge=%u flags=%u code=%u",
+             mach_absolute_time(),stroke,edge,flags,code);
+         kernelLog(line);
+     });
+@@ -391,7 +496,7 @@
+         }
+     }
+     char line[128];
+-    snprintf(line,sizeof line,"V49 av key=%llu route=%u abi=%u ring=%u media=%u cat=%u now=%u us=%llu",
++    snprintf(line,sizeof line,"V50 av key=%llu route=%u abi=%u ring=%u media=%u cat=%u now=%u us=%llu",
+         key>>1,route,get+2u*active,ring,media,cat,current,(mach_absolute_time()-begin)*10/192);
+     kernelLog(line);
+     BOOL same=previous==0 && !route && lastRing==ring && lastMedia==media &&
+@@ -414,13 +519,13 @@
+     static unsigned keys;
+     static id observer;
+     uint64_t pair[3], now=mach_absolute_time();
+-    if (!s48_read(pair)) { kernelLog("V49 click unavailable"); return; }
++    if (!s48_read(pair)) { kernelLog("V50 click unavailable"); return; }
+     if (start && pair[2]>start) s49_checkStroke(pair[2],now);
+     if (!start) {
+         start=now;
+         int t=-1;
+         if (notify_register_check(S48_NAME,&t)==0) s48_token=t;
+-        kernelLog(s48_token>=0 ? "V49 click ready" : "V49 click notify_error");
++        kernelLog(s48_token>=0 ? "V50 click ready" : "V50 click notify_error");
+         observer=[[NSNotificationCenter defaultCenter] addObserverForName:
+             @"AVSystemController_SystemVolumeDidChangeNotification"
+             object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+@@ -444,7 +549,7 @@
+     if (now-start>=300*19200000ULL || (keys>=64 && (last==done || pair[0]!=last))) {
+         [[NSNotificationCenter defaultCenter] removeObserver:observer];
+         observer=nil;
+-        kernelLog("V49 click end");
++        kernelLog("V50 click end");
+         return;
+     }
+     unsigned delay=last && last!=done && pair[0]==last ? 8 : 24;
+@@ -452,7 +557,7 @@
+         dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+         @autoreleasepool {
+             @try { s48_next(); }
+-            @catch (__unused NSException *e) { kernelLog("V49 click exception"); }
++            @catch (__unused NSException *e) { kernelLog("V50 click exception"); }
+         }
+     });
+ }
+@@ -467,7 +572,7 @@
+             dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+             @autoreleasepool {
+                 @try { s48_next(); }
+-                @catch (__unused NSException *e) { kernelLog("V49 click exception"); }
++                @catch (__unused NSException *e) { kernelLog("V50 click exception"); }
+             }
+         });
+     });
+@@ -506,7 +611,7 @@
+ 	gMtl = d;
+ 	op2_trace("G GPU rendering through op2mtl (%.60s)", M.device_name(d));
+     char version[112];
+-    snprintf(version, sizeof version, "V49 plugin=32 %.24s capture=off pso=64", getprogname());
++    snprintf(version, sizeof version, "V50 plugin=33 %.24s capture=off pso=64", getprogname());
+     kernelLog(version);
+     sumireAudioSchedule();
+ 	/* where the code is in this process, so a crash's pc can be found in the unstripped builds (atos -l) */

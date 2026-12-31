@@ -1,0 +1,10 @@
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -3264,6 +3264,7 @@
+             else if (!strcmp(p->p_comm,"MobileSlideShow")) sumire_ui_abort(2);
+             else if (!strcmp(p->p_comm,"assetsd")) sumire_ui_abort(3);
+             else if (!strcmp(p->p_comm,"mediaserverd")) sumire_ui_abort(4);
++            else if (!strcmp(p->p_comm,"PhotosWidget")) sumire_ui_abort(5);
+         }
+ 		extern int sumire_service_trace;
+ 		extern void sumire_stack_task(task_t task, const char *name, int pid);

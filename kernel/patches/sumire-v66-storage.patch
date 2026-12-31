@@ -1,0 +1,74 @@
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -1801,13 +1801,14 @@
+  * All clone blocks and the launchd profiles are bound to one host-side
+  * digest. No HFS block or file supplied at run time can be persisted. */
+ #include <libkern/crypto/sha2.h>
+-#define SUMIRE_AUDIO_COUNT 335u
+-#define SUMIRE_AUDIO_BYTES 1385465u
++extern vm_offset_t ml_static_ptovirt(vm_offset_t);
++#define SUMIRE_AUDIO_COUNT 1364u
++#define SUMIRE_AUDIO_BYTES 5637293u
+ #define SUMIRE_AUDIO_OLD 611u
+ #define SUMIRE_AUDIO_NEW 614u
+ #define SUMIRE_AUDIO_ENTRY 4132u
+ #define SUMIRE_AUDIO_START (20u + SUMIRE_AUDIO_OLD + SUMIRE_AUDIO_NEW)
+-static const uint8_t sumire_audio_sha[32] = { 0x7f, 0x8c, 0x06, 0x56, 0xac, 0x8a, 0xb3, 0x75, 0xa9, 0x52, 0x7e, 0x22, 0x2f, 0x4a, 0xd4, 0xdb, 0x6e, 0x0d, 0x19, 0xe1, 0xe7, 0xd8, 0x58, 0x71, 0x5d, 0x22, 0x16, 0x81, 0x32, 0x04, 0x13, 0x81 };
++static const uint8_t sumire_audio_sha[32] = { 0x90, 0x9d, 0xa4, 0xdb, 0xaf, 0xfd, 0xd2, 0xe0, 0x6a, 0xd9, 0xc0, 0xd2, 0x79, 0xfd, 0xf2, 0xde, 0xeb, 0xd0, 0xcc, 0x8f, 0xcd, 0x4d, 0x2d, 0x9f, 0xde, 0xcb, 0x4d, 0x9c, 0x9f, 0xf7, 0x42, 0xa2 };
+ static uint8_t *sumire_audio_data;
+ static unsigned sumire_audio_seen;
+ static unsigned sumire_audio_lab, sumire_audio_file_read;
+@@ -1927,6 +1928,35 @@
+     return true;
+ }
+ 
++/* The shim places the extra segment immediately after md0 and before
++ * the device tree. It is not part of the writable RAM disk. Match both
++ * boundaries and the pinned contents before using any application blocks. */
++static int
++sumire_apps_segment(DTEntry chosen, void **bundle, unsigned int *length)
++{
++    DTEntry map = NULL;
++    void *extent = NULL;
++    unsigned int size = 0;
++    uint64_t disk[2], apps[2];
++    if (DTLookupEntry(NULL, "/chosen/memory-map", &map) != kSuccess ||
++        DTGetProperty(map, "RAMDisk", &extent, &size) != kSuccess ||
++        !extent || size != sizeof(disk)) return EINVAL;
++    memcpy(disk, extent, sizeof(disk));
++    if (DTGetProperty(chosen, "sumire-apps-lab", &extent, &size) != kSuccess ||
++        !extent || size != sizeof(apps)) return EINVAL;
++    memcpy(apps, extent, sizeof(apps));
++    if (disk[0] < 0x80800000ULL || disk[0] > 0x81800000ULL || (disk[0] & 4095) ||
++        disk[1] != 1048576 || apps[0] != disk[0] + disk[1] ||
++        apps[1] != SUMIRE_AUDIO_BYTES || !PE_state.deviceTreeHead) return EINVAL;
++    vm_offset_t start = ml_static_ptovirt(apps[0]);
++    vm_offset_t tail = ml_static_ptovirt(apps[0] + round_page(SUMIRE_AUDIO_BYTES));
++    if (!start || tail <= start || tail - start != round_page(SUMIRE_AUDIO_BYTES) ||
++        tail != (vm_offset_t)PE_state.deviceTreeHead) return EINVAL;
++    *bundle = (void *)start;
++    *length = SUMIRE_AUDIO_BYTES;
++    return 0;
++}
++
+ static int
+ sumire_rc_init(void)
+ {
+@@ -1941,7 +1971,7 @@
+     void *bundle = NULL;
+     if (sumire_rc_mode == 3 && (!sumire_metal_active ||
+         DTLookupEntry(NULL, "/chosen", &node) != kSuccess ||
+-        DTGetProperty(node, "sumire-audio-lab", &bundle, &length) != kSuccess ||
++        sumire_apps_segment(node, &bundle, &length) != 0 ||
+         sumire_audio_prepare(bundle, length) != 0)) {
+         printf("Sumire audio: probe failed, volatile storage only\n");
+         sumire_rc_mode = 2;
+@@ -1957,7 +1987,7 @@
+         return ENOMEM;
+     }
+     if (sumire_rc_mode == 3)
+-        printf("Sumire v65: scratch 16 MiB, limit 192 MiB in RAM\n");
++        printf("Sumire v66: scratch 16 MiB, limit 192 MiB in RAM\n");
+     sumire_rc_index = (uint16_t *)base;
+     sumire_rc_valid = (uint8_t *)(sumire_rc_index + SUMIRE_RC_PAGES);
+     sumire_rc_pages = (uint8_t *)base + maps;

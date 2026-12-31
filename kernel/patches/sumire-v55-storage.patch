@@ -1,0 +1,52 @@
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -1658,7 +1658,12 @@
+  * each bit records exactly one complete 512-byte sector. */
+ #define SUMIRE_RC_PAGE 4096u
+ #define SUMIRE_RC_PAGES (SUMIRE_VAR_MAX_BYTES / SUMIRE_RC_PAGE)
+-#define SUMIRE_RC_SLOTS (96u * 256u)
++/* Wallpaper snapshots exceeded the previous 96 MiB scratch volume.
++ * A slot number is one-based, zero denotes an untouched page. */
++#define SUMIRE_RC_CONTROL_SLOTS (96u * 256u)
++#define SUMIRE_RC_SLOTS (192u * 256u)
++_Static_assert(SUMIRE_RC_SLOTS < 65536u, "volatile slot overflow");
++static unsigned sumire_rc_limit = SUMIRE_RC_SLOTS;
+ static uint16_t *sumire_rc_index;
+ static uint8_t *sumire_rc_valid;
+ static uint8_t *sumire_rc_pages;
+@@ -1689,7 +1694,7 @@
+     unsigned last = (unsigned)((offset + bytes - 1) / SUMIRE_RC_PAGE);
+     for (unsigned p = (unsigned)(offset / SUMIRE_RC_PAGE); p <= last; p++)
+         if (!sumire_rc_index[p]) ++needed;
+-    if (needed > SUMIRE_RC_SLOTS - sumire_rc_used) {
++    if (needed > sumire_rc_limit - sumire_rc_used) {
+         printf("Sumire volatile: full, refusing write\n");
+         return ENOSPC;
+     }
+@@ -1888,13 +1893,16 @@
+         length = 0;
+     }
+     vm_size_t maps = SUMIRE_RC_PAGES * (sizeof(uint16_t) + sizeof(uint8_t));
+-    vm_size_t pool = SUMIRE_RC_SLOTS * SUMIRE_RC_PAGE;
++    sumire_rc_limit = sumire_rc_mode == 3 ? SUMIRE_RC_SLOTS : SUMIRE_RC_CONTROL_SLOTS;
++    vm_size_t pool = sumire_rc_limit * SUMIRE_RC_PAGE;
+     vm_offset_t base = 0;
+     if (kmem_alloc_flags(kernel_map, &base, round_page(maps + pool + length),
+         VM_KERN_MEMORY_BSD, KMA_NOPAGEWAIT | KMA_ZERO) != KERN_SUCCESS) {
+         printf("Sumire volatile: allocation failed, refusing mount\n");
+         return ENOMEM;
+     }
++    if (sumire_rc_mode == 3)
++        printf("Sumire v55: scratch 192 MiB, storage in RAM\n");
+     sumire_rc_index = (uint16_t *)base;
+     sumire_rc_valid = (uint8_t *)(sumire_rc_index + SUMIRE_RC_PAGES);
+     sumire_rc_pages = (uint8_t *)base + maps;
+@@ -1904,7 +1912,7 @@
+         __atomic_store_n(&sumire_audio_lab, 1u, __ATOMIC_RELEASE);
+         printf("Sumire audio: validated %u root blocks in RAM\n", SUMIRE_AUDIO_COUNT);
+     }
+-    printf("Sumire volatile: mode=%d var_ram_mib=%u persistent=0\n", sumire_rc_mode, SUMIRE_RC_SLOTS / 256);
++    printf("Sumire volatile: mode=%d var_ram_mib=%u persistent=0\n", sumire_rc_mode, sumire_rc_limit / 256);
+     return 0;
+ }
+ #endif

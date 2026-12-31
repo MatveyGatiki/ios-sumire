@@ -1,0 +1,119 @@
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -1664,6 +1664,17 @@
+ #define SUMIRE_RC_SLOTS (192u * 256u)
+ _Static_assert(SUMIRE_RC_SLOTS < 65536u, "volatile slot overflow");
+ static unsigned sumire_rc_limit = SUMIRE_RC_SLOTS;
++/* Keep the same hard cap. Start with 16 MiB and reserve 2 MiB at a time
++ * before touching any exposed sector. A failed growth leaves all earlier
++ * mappings valid and is never retried as an eMMC write. */
++#define SUMIRE_RC_CHUNK_SLOTS 512u
++#define SUMIRE_RC_INITIAL (16u * 256u)
++#define SUMIRE_RC_CHUNK_BYTES (SUMIRE_RC_CHUNK_SLOTS * SUMIRE_RC_PAGE)
++_Static_assert(SUMIRE_RC_SLOTS % SUMIRE_RC_CHUNK_SLOTS == 0, "partial chunk");
++_Static_assert(SUMIRE_RC_INITIAL % SUMIRE_RC_CHUNK_SLOTS == 0, "partial base");
++_Static_assert(SUMIRE_RC_INITIAL <= SUMIRE_RC_CONTROL_SLOTS, "base exceeds cap");
++static uint8_t *sumire_rc_chunks[SUMIRE_RC_SLOTS / SUMIRE_RC_CHUNK_SLOTS];
++static unsigned sumire_rc_reserved;
+ static uint16_t *sumire_rc_index;
+ static uint8_t *sumire_rc_valid;
+ static uint8_t *sumire_rc_pages;
+@@ -1671,14 +1682,45 @@
+ static uint64_t sumire_rc_bytes, sumire_rc_reads;
+ static int sumire_rc_mode;
+ 
++static void
++sumire_rc_seed(void)
++{
++    for (unsigned i=0; i<SUMIRE_RC_INITIAL / SUMIRE_RC_CHUNK_SLOTS; ++i)
++        sumire_rc_chunks[i] = sumire_rc_pages + i * SUMIRE_RC_CHUNK_BYTES;
++    sumire_rc_reserved = SUMIRE_RC_INITIAL;
++}
++
++/* All calls after initialisation are serialized by op2_emmc_lock. */
++static bool
++sumire_rc_reserve(unsigned end)
++{
++    if (end > sumire_rc_limit) return false;
++    while (sumire_rc_reserved < end) {
++        vm_offset_t block=0;
++        if (kmem_alloc_flags(kernel_map, &block, SUMIRE_RC_CHUNK_BYTES,
++                VM_KERN_MEMORY_BSD, KMA_NOPAGEWAIT | KMA_ZERO) != KERN_SUCCESS)
++            return false;
++        sumire_rc_chunks[sumire_rc_reserved / SUMIRE_RC_CHUNK_SLOTS] = (uint8_t *)block;
++        sumire_rc_reserved += SUMIRE_RC_CHUNK_SLOTS;
++    }
++    return true;
++}
++
++static inline uint8_t *
++sumire_rc_address(unsigned page, uint64_t offset)
++{
++    unsigned slot=(unsigned)sumire_rc_index[page]-1u;
++    return sumire_rc_chunks[slot / SUMIRE_RC_CHUNK_SLOTS] +
++        (slot % SUMIRE_RC_CHUNK_SLOTS) * SUMIRE_RC_PAGE + offset % SUMIRE_RC_PAGE;
++}
++
+ static uint8_t *
+ sumire_rc_lookup(uint64_t offset)
+ {
+     unsigned page = (unsigned)(offset / SUMIRE_RC_PAGE);
+     unsigned bit = (unsigned)(offset % SUMIRE_RC_PAGE) / EMMC_SECTOR_SIZE;
+     if (!(sumire_rc_valid[page] & (1u << bit))) return NULL;
+-    return sumire_rc_pages + ((unsigned)sumire_rc_index[page] - 1u) * SUMIRE_RC_PAGE +
+-        (offset % SUMIRE_RC_PAGE);
++    return sumire_rc_address(page,offset);
+ }
+ 
+ /* Check capacity and obtain the tail sector before modifying any slot.
+@@ -1698,6 +1740,10 @@
+         printf("Sumire volatile: full, refusing write\n");
+         return ENOSPC;
+     }
++    if (!sumire_rc_reserve(sumire_rc_used + needed)) {
++        printf("Sumire volatile: grow refused reserved_mib=%u\n",sumire_rc_reserved / 256);
++        return ENOSPC;
++    }
+     uint64_t tail = offset + (bytes & ~(uint64_t)(EMMC_SECTOR_SIZE - 1u));
+     if (bytes % EMMC_SECTOR_SIZE && !sumire_rc_lookup(tail)) {
+         uint64_t lba = startblock + tail / EMMC_SECTOR_SIZE;
+@@ -1711,8 +1757,7 @@
+         unsigned bit = (unsigned)(at % SUMIRE_RC_PAGE) / EMMC_SECTOR_SIZE;
+         if (!sumire_rc_index[page])
+             sumire_rc_index[page] = (uint16_t)++sumire_rc_used;
+-        uint8_t *to = sumire_rc_pages + ((unsigned)sumire_rc_index[page] - 1u) * SUMIRE_RC_PAGE +
+-            (at % SUMIRE_RC_PAGE);
++        uint8_t *to = sumire_rc_address(page,at);
+         uint32_t step = MIN(EMMC_SECTOR_SIZE, bytes - pos);
+         if (step < EMMC_SECTOR_SIZE && !(sumire_rc_valid[page] & (1u << bit)))
+             memcpy(to, op2_sector_buf, EMMC_SECTOR_SIZE);
+@@ -1723,6 +1768,7 @@
+     sumire_rc_bytes += bytes;
+     if (!sumire_rc_hwm || sumire_rc_used >= sumire_rc_hwm) {
+         sumire_rc_hwm = ((sumire_rc_used >> 10) + 1) << 10;
++        printf("Sumire scratch reserved_mib=%u cap_mib=%u\n",sumire_rc_reserved / 256, sumire_rc_limit / 256);
+         printf("Sumire volatile: used_kib=%u written_kib=%llu read_kib=%llu physical_writes=0\n",
+             sumire_rc_used*4, sumire_rc_bytes >> 10, sumire_rc_reads >> 10);
+     }
+@@ -1894,7 +1940,7 @@
+     }
+     vm_size_t maps = SUMIRE_RC_PAGES * (sizeof(uint16_t) + sizeof(uint8_t));
+     sumire_rc_limit = sumire_rc_mode == 3 ? SUMIRE_RC_SLOTS : SUMIRE_RC_CONTROL_SLOTS;
+-    vm_size_t pool = sumire_rc_limit * SUMIRE_RC_PAGE;
++    vm_size_t pool = SUMIRE_RC_INITIAL * SUMIRE_RC_PAGE;
+     vm_offset_t base = 0;
+     if (kmem_alloc_flags(kernel_map, &base, round_page(maps + pool + length),
+         VM_KERN_MEMORY_BSD, KMA_NOPAGEWAIT | KMA_ZERO) != KERN_SUCCESS) {
+@@ -1902,10 +1948,11 @@
+         return ENOMEM;
+     }
+     if (sumire_rc_mode == 3)
+-        printf("Sumire v56: scratch 192 MiB, storage in RAM\n");
++        printf("Sumire v57: scratch 16 MiB, limit 192 MiB in RAM\n");
+     sumire_rc_index = (uint16_t *)base;
+     sumire_rc_valid = (uint8_t *)(sumire_rc_index + SUMIRE_RC_PAGES);
+     sumire_rc_pages = (uint8_t *)base + maps;
++    sumire_rc_seed();
+     if (sumire_rc_mode == 3) {
+         memcpy(sumire_rc_pages + pool, bundle, length);
+         sumire_audio_data = sumire_rc_pages + pool;

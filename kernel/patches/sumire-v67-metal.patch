@@ -1,0 +1,333 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -616,7 +616,7 @@
+ @protocol S62UI <NSObject>
+ + (id)sharedInstanceIfExists;
+ + (id)defaultWorkspace;
+-- (BOOL)registerApplication:(NSURL *)url;
++- (BOOL)_LSPrivateRebuildApplicationDatabasesForSystemApps:(BOOL)system internal:(BOOL)internal user:(BOOL)user;
+ - (BOOL)openApplicationWithBundleID:(NSString *)key;
+ - (id)applicationWithBundleIdentifier:(NSString *)key;
+ - (id)initWithApplication:(id)application;
+@@ -690,33 +690,76 @@
+ {
+     return [NSString stringWithFormat:@"/Applications/%@.app",name];
+ }
+-static void s66_register(void)
+-{
+-    NSArray *names=@[@"Calculator",@"Contacts",@"Stocks"];
+-    NSArray *keys=@[@"com.apple.calculator",@"com.apple.MobileAddressBook",@"com.apple.stocks"];
+-    for (unsigned i=0;i<names.count;i++) {
+-        unsigned stage=0;
+-        @try {
+-            NSString *path=s66_path(names[i]),*key=keys[i];
+-            NSBundle *b=[NSBundle bundleWithPath:path];
+-            if ([b.bundleIdentifier isEqual:key] && [b.bundlePath isEqual:path] &&
+-                [b.executablePath.stringByDeletingLastPathComponent isEqual:path] &&
+-                [[NSFileManager defaultManager] isExecutableFileAtPath:b.executablePath]) {
+-                id<S62UI> p=s66_proxy(key);
+-                if (s66_ready(p,path)) stage=1;
+-                else if ([p isInstalled] || [p isPlaceholder] || [p isLaunchProhibited] ||
+-                         ([p bundleURL] && ![[(NSURL *)[p bundleURL] path] isEqual:path])) stage=2;
+-                else {
+-                    id<S62UI> work=s66_workspace();
+-                    if (!S48_CHECK(work,registerApplication:,"B24@0:8@16")) stage=3;
+-                    else stage=[work registerApplication:b.bundleURL] ? 4 : 5;
+-                }
+-            }
+-        } @catch (__unused NSException *e) { stage=6; }
+-        char msg[64];
+-        snprintf(msg,sizeof msg,"V66 stock app=%u stage=%u",i,stage);
++/* Обновляем только каталог системных программ, без удаления старой базы
++ * и без изменения прав. Бит 31 публикуется после проверки всех 24 путей.
++ * Главная очередь не обращается к lsd во время обновления. */
++static unsigned s67_catalog;
++
++static NSArray *s67_names(void)
++{
++    static NSArray *names;
++    static dispatch_once_t once;
++    dispatch_once(&once,^{
++        names=[@"Music FaceTime MobileCal MobileMail Maps Weather MobileNotes Reminders Stocks News AppleTV MobileStore Books Home Tips Podcasts FindMyFriends Contacts Files Bridge VoiceMemos Compass Calculator Fitness" componentsSeparatedByString:@" "];
++    });
++    return names;
++}
++
++static NSString *s67_stub(NSString *name)
++{
++    return [NSString stringWithFormat:@"/System/Library/AppPlaceholders/%@.app",name];
++}
++
++static unsigned s67_status(NSString *name)
++{
++    @try {
++        NSString *path=s66_path(name);
++        NSBundle *b=[NSBundle bundleWithPath:path];
++        if (!b) return 0;
++        NSString *key=[NSBundle bundleWithPath:s67_stub(name)].bundleIdentifier;
++        if (![key hasPrefix:@"com.apple."] || ![b.bundleIdentifier isEqual:key] ||
++            ![b.bundlePath isEqual:path] || ![b.executablePath.stringByDeletingLastPathComponent isEqual:path] ||
++            ![[NSFileManager defaultManager] isExecutableFileAtPath:b.executablePath]) return 3;
++        id<S62UI> p=s66_proxy(key);
++        if (!p) return 5;
++        if (s66_ready(p,path)) return 1;
++        if ([p isInstalled] || [p isPlaceholder] || [p isLaunchProhibited] ||
++            ([p bundleURL] && ![[(NSURL *)[p bundleURL] path] isEqual:path])) return 2;
++        return 4;
++    } @catch (__unused NSException *e) { return 6; }
++}
++
++static unsigned s67_refresh(void)
++{
++    id<S62UI> work=s66_workspace();
++    if (!S48_CHECK(work,_LSPrivateRebuildApplicationDatabasesForSystemApps:internal:user:,"B28@0:8B16B20B24")) return 3;
++    kernelLog("V67 stock refresh begin");
++    return [work _LSPrivateRebuildApplicationDatabasesForSystemApps:YES internal:NO user:NO] ? 1 : 2;
++}
++
++static void s67_register(void)
++{
++    unsigned before[24]={0},needed=0,result=0,ready=0;
++    NSArray *names=s67_names();
++    if (names.count!=24) return;
++    for (unsigned i=0;i<24;i++) {
++        before[i]=s67_status(names[i]);
++        if (before[i]==4) ++needed;
++    }
++    @try {
++        if (needed) result=s67_refresh();
++    } @catch (__unused NSException *e) { result=4; }
++    char msg[80];
++    snprintf(msg,sizeof msg,"V67 stock refresh=%u needed=%u",result,needed);
++    kernelLog(msg);
++    for (unsigned i=0;i<24;i++) {
++        if (!before[i]) continue;
++        unsigned after=needed ? s67_status(names[i]) : before[i];
++        if (after==1) ready|=1u<<i;
++        snprintf(msg,sizeof msg,"V67 stock slot=%u before=%u after=%u",i+1,before[i],after);
+         kernelLog(msg);
+     }
++    __atomic_store_n(&s67_catalog,0x80000000u | ready,__ATOMIC_RELEASE);
+ }
+ 
+ @interface SumireHomeSource : NSObject {
+@@ -734,11 +777,14 @@
+ - (BOOL)icon:(id)icon launchFromLocation:(NSInteger)where context:(id)context activationSettings:(id)settings actions:(id)actions
+ {
+     @try {
+-        if (!_key || !s66_ready(s66_proxy(_key),_path)) return NO;
++        if (!_key || !s66_ready(s66_proxy(_key),_path)) {
++            kernelLog("V67 stock open unavailable");
++            return NO;
++        }
+         id<S62UI> work=s66_workspace();
+         BOOL accepted=S48_CHECK(work,openApplicationWithBundleID:,"B24@0:8@16") &&
+             [work openApplicationWithBundleID:_key];
+-        kernelLog(accepted ? "V66 stock open accepted" : "V66 stock open refused");
++        kernelLog(accepted ? "V67 stock open accepted" : "V67 stock open refused");
+         return accepted;
+     } @catch (__unused NSException *e) { return NO; }
+ }
+@@ -884,16 +930,17 @@
+  * dock, page and folder. Leave installed and in-flight icons alone. */
+ static unsigned s62_insert(NSString *name,id<S62UI> ui,id<S62UI> model,id<S62UI> root)
+ {
+-    NSString *path=[NSString stringWithFormat:@"/System/Library/AppPlaceholders/%@.app",name];
++    NSString *path=s67_stub(name);
+     NSBundle *b=[NSBundle bundleWithPath:path];
+     NSString *key=b.bundleIdentifier;
+     if (![key hasPrefix:@"com.apple."]) return 2;
+     NSString *full=s66_path(name);
+-    BOOL installed=s66_ready(s66_proxy(key),full);
++    NSUInteger slot=[s67_names() indexOfObject:name];
++    BOOL installed=slot<24 && (__atomic_load_n(&s67_catalog,__ATOMIC_ACQUIRE) & (1u<<slot));
+     if (installed) {
+         unsigned native=s66_native(key,ui,model,root);
+         char msg[64];
+-        snprintf(msg,sizeof msg,"V66 stock native=%u",native);
++        snprintf(msg,sizeof msg,"V67 stock native=%u slot=%u",native,(unsigned)slot+1);
+         kernelLog(msg);
+         if (native!=4 || [model leafIconForIdentifier:key]) return native;
+     }
+@@ -927,16 +974,17 @@
+ 
+ static void s62_home(unsigned resumed)
+ {
+-    static unsigned cursor,stats[6],registered;
++    static unsigned cursor,stats[6],registered,waiting;
+     @autoreleasepool {
+         @try {
+             uint64_t state[4];
+             if (getuid()!=501 || geteuid()!=501 || !s48_read(state)) return;
++            if (cursor>=24) return;
+             if (!resumed) {
+-                kernelLog("V66 home begin");
++                kernelLog("V67 home begin");
+             }
+             if (state[3]) {
+-                kernelLog("V66 home asleep");
++                kernelLog("V67 home asleep");
+                 __atomic_store_n(&s64_parked,1u,__ATOMIC_RELEASE);
+                 return;
+             }
+@@ -949,39 +997,52 @@
+                 ![ui isIconDragging] && ![ui isRootFolderScrolling];
+             if (active) {
+                 if ([ui hasRestrictedEnforcedLayout] || !s62_ready(ui,model,root)) {
+-                    kernelLog("V66 home unavailable");
++                    kernelLog("V67 home unavailable");
+                     return;
+                 }
+                 if (!registered) {
+                     registered=1;
+                     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+                         @autoreleasepool {
+-                            @try { s66_register(); s62_registration(); }
+-                            @catch (__unused NSException *e) { kernelLog("V66 stock exception"); }
++                            @try { s67_register(); s62_registration(); }
++                            @catch (__unused NSException *e) { kernelLog("V67 stock exception"); }
+                         }
+-                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,450*NSEC_PER_MSEC),
+-                            dispatch_get_main_queue(),^{ s62_home(1); });
+                     });
++                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),
++                        dispatch_get_main_queue(),^{ s62_home(1); });
+                     return;
+                 }
++                if (!cursor && !(__atomic_load_n(&s67_catalog,__ATOMIC_ACQUIRE)&0x80000000u)) {
++                    if (waiting<12) {
++                        ++waiting;
++                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),
++                            dispatch_get_main_queue(),^{ s62_home(1); });
++                        return;
++                    }
++                    kernelLog("V67 stock pending");
++                }
+                 if (!cursor) {
+-                    unsigned camera=s66_native(@"com.apple.camera",ui,model,root);
++                    unsigned camera=4;
++                    @try { camera=s66_native(@"com.apple.camera",ui,model,root); }
++                    @catch (__unused NSException *e) { camera=5; }
+                     char msg[64];
+-                    snprintf(msg,sizeof msg,"V66 stock camera=%u",camera);
++                    snprintf(msg,sizeof msg,"V67 stock camera=%u",camera);
+                     kernelLog(msg);
+                 }
+-                NSArray *names=[@"Music FaceTime MobileCal MobileMail Maps Weather MobileNotes Reminders Stocks News AppleTV MobileStore Books Home Tips Podcasts FindMyFriends Contacts Files Bridge VoiceMemos Compass Calculator Fitness" componentsSeparatedByString:@" "];
++                NSArray *names=s67_names();
+                 NSString *name=names[cursor++];
+-                unsigned status=s62_insert(name,ui,model,root);
++                unsigned status;
++                @try { status=s62_insert(name,ui,model,root); }
++                @catch (__unused NSException *e) { status=5; }
+                 ++stats[status];
+                 if (status>1) {
+                     char msg[70];
+-                    snprintf(msg,sizeof msg,"V66 home slot=%u status=%u",cursor,status);
++                    snprintf(msg,sizeof msg,"V67 home slot=%u status=%u",cursor,status);
+                     kernelLog(msg);
+                 }
+                 if (cursor==names.count) {
+                     char msg[120];
+-                    snprintf(msg,sizeof msg,"V66 home placed=%u existing=%u missing=%u artwork=%u refused=%u rollback=%u",
++                    snprintf(msg,sizeof msg,"V67 home placed=%u existing=%u missing=%u artwork=%u refused=%u rollback=%u",
+                         stats[0],stats[1],stats[2],stats[3],stats[4],stats[5]);
+                     kernelLog(msg);
+                     return;
+@@ -992,7 +1053,7 @@
+                 dispatch_get_main_queue(),^{ s62_home(1); });
+         } @catch (__unused NSException *e) {
+             char msg[70];
+-            snprintf(msg,sizeof msg,"V66 home exception=%u",cursor);
++            snprintf(msg,sizeof msg,"V67 home exception=%u",cursor);
+             kernelLog(msg);
+         }
+     }
+@@ -1003,7 +1064,7 @@
+     if (__atomic_load_n(&s64_parked,__ATOMIC_ACQUIRE) &&
+         __atomic_exchange_n(&s64_parked,0u,__ATOMIC_ACQ_REL)) {
+         dispatch_async(dispatch_get_main_queue(),^{
+-            kernelLog("V66 home awake");
++            kernelLog("V67 home awake");
+             s62_home(1);
+         });
+     }
+@@ -1065,7 +1126,7 @@
+ 	gMtl = d;
+ 	op2_trace("G GPU rendering through op2mtl (%.60s)", M.device_name(d));
+     char version[112];
+-    snprintf(version, sizeof version, "V66 plugin=43 %.24s capture=off pso=64", getprogname());
++    snprintf(version, sizeof version, "V67 plugin=44 %.24s capture=off pso=64", getprogname());
+     kernelLog(version);
+     sumireAudioSchedule();
+ 
+@@ -1080,31 +1141,11 @@
+ 	return gMtl;
+ }
+ 
+-/* Absolute mach ticks use the same clock as the framebuffer sampler.
+- * Sum completed calls, including fast waits. A slow call also gets its own span. */
++/* v67: точные интервалы длинных операций без ежесекундной сводки. */
+ enum SumireStage { SumirePipeline, SumireSubmit, SumireWait };
+ static void
+ sumireTiming(enum SumireStage stage, uint64_t begin, uint64_t end)
+ {
+-    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+-    static uint64_t window, ticks[3];
+-    static unsigned calls[3];
+-    char summary[128] = {0};
+-    pthread_mutex_lock(&lock);
+-    if (!window) window = begin;
+-    ticks[stage] += end - begin;
+-    ++calls[stage];
+-    if (end >= window && end - window >= 19200000) {
+-        snprintf(summary, sizeof(summary), "V16 t=%llu:%llu p=%u/%llu s=%u/%llu w=%u/%llu",
+-            window, end, calls[0], ticks[0]/19200, calls[1], ticks[1]/19200, calls[2], ticks[2]/19200);
+-        size_t used = strlen(summary);
+-        snprintf(summary + used, sizeof(summary) - used, " %.16s", getprogname());
+-        memset(calls, 0, sizeof(calls));
+-        memset(ticks, 0, sizeof(ticks));
+-        window = end;
+-    }
+-    pthread_mutex_unlock(&lock);
+-    if (summary[0]) kernelLog(summary);
+     if (end - begin >= (stage == SumirePipeline ? 80 : 50) * 19200ULL) {
+         char line[100];
+         snprintf(line, sizeof(line), "V16 span %c %llu %llu %.16s", "psw"[stage], begin, end, getprogname());
+@@ -2812,35 +2853,17 @@
+ 
+ /* Time spent in a render pass includes encoding, resource binds and
+  * lazy shader work. It is wall time and may overlap pipeline spans. */
+-static uint64_t sumirePassTicks, sumireLockTicks, sumirePassMax, sumirePassWindow;
+-static unsigned sumirePassCount;
+ static void
+ sumireRecordPass(uint64_t start, uint64_t wait, uint64_t end)
+ {
+-    if (!sumirePassWindow) sumirePassWindow = start;
+     uint64_t cost = end - start;
+-    sumirePassTicks += cost;
+-    sumireLockTicks += wait;
+-    if (cost > sumirePassMax) sumirePassMax = cost;
+-    ++sumirePassCount;
+     char line[128];
+     if (cost >= 100 * 19200ULL || wait >= 50 * 19200ULL) {
+         snprintf(line, sizeof line, "V39 slow %.16s pass=%llu:%llu lock_us=%llu",
+                  getprogname(), start, end, wait * 10 / 192);
+         kernelLog(line);
+     }
+-    if (end - sumirePassWindow >= 19200000ULL) {
+-        snprintf(line, sizeof line, "V39 enc %.16s t=%llu:%llu n=%u ms=%llu max_us=%llu lock_us=%llu",
+-             getprogname(), sumirePassWindow, end, sumirePassCount, sumirePassTicks / 19200,
+-             sumirePassMax * 10 / 192, sumireLockTicks * 10 / 192);
+-        sumirePassCount = 0;
+-        sumirePassTicks = sumireLockTicks = sumirePassMax = 0;
+-        sumirePassWindow = end;
+-        kernelLog(line);
+-    }
+-}
+-
+-
++}
+ 
+ /* per process, under gPassLock */
+ static struct {

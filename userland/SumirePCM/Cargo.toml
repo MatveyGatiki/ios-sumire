@@ -1,0 +1,16 @@
+[package]
+name = "sumire-pcm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Bounded stereo PCM bridge for the Sumire audio output"
+
+[dependencies]
+heapless = { version = "=0.9.4", default-features = false }
+libm = "=0.2.16"
+
+[dev-dependencies]
+dasp_sample = "=0.11.0"
+
+[profile.release]
+panic = "abort"

@@ -1,0 +1,21 @@
+--- a/bsd/kern/kdebug.c
++++ b/bsd/kern/kdebug.c
+@@ -1705,11 +1705,15 @@
+     uint64_t value=__atomic_load_n(&s48_result,__ATOMIC_ACQUIRE);
+     uint64_t now=mach_absolute_time(),start=edge>>1;
+     if (now<start || now-start>1600*19200ULL || edge!=sumire_volume_click()) edge=0;
+-    uint64_t pair[2]={edge,edge && (value>>10)==edge ? (value&1023) : 1001};
+-    return SYSCTL_OUT(req,pair,sizeof(pair));
++    extern uint64_t sumire_bottom_stroke(void);
++    uint64_t stroke=sumire_bottom_stroke();
++    if (now<stroke || now-stroke>650*19200ULL) stroke=0;
++    uint64_t pair[3]={edge,edge && (value>>10)==edge ? (value&1023) : 1001,stroke};
++    size_t n=!strcmp(p->p_comm,"SpringBoard") ? sizeof(pair) : 2*sizeof(uint64_t);
++    return SYSCTL_OUT(req,pair,n);
+ }
+ SYSCTL_PROC(_kern, OID_AUTO, sumire_click, CTLTYPE_OPAQUE|CTLFLAG_RD|CTLFLAG_LOCKED,
+-    0,0,s48_info,"S,sumire_click","Latest short volume key and silent HAL readback");
++    0,0,s48_info,"S,sumire_click","Sumire v49 short key, readback and bottom stroke");
+ #endif
+ 
+ /*

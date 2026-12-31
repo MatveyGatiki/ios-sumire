@@ -1,0 +1,44 @@
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -610,6 +610,41 @@
+ #include <vm/vm_shared_region.h>
+ #include <kern/clock.h>
+ 
++/* SIGABRT from Preferences. The current thread is not necessarily t0.
++ * Bound the walk and emit only return addresses, never exception text. */
++void sumire_preferences_abort(void);
++void
++sumire_preferences_abort(void)
++{
++    static unsigned reports;
++    if (__atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)>=4) return;
++    thread_t th=current_thread();
++    arm_saved_state_t *state=find_user_regs(th);
++    if (!state || !is_saved_state64(state)) return;
++    task_t task=current_task();
++    uint64_t fp=get_saved_state_fp(state),sp=get_saved_state_sp(state);
++    uint64_t pc=get_saved_state_pc(state),lr=get_saved_state_lr(state);
++    vm_shared_region_t region=vm_shared_region_get(task);
++    uint32_t slide=region ? vm_shared_region_get_slide(region) : 0;
++    if (region) vm_shared_region_deallocate(region);
++    vm_map_t map=get_task_map(task);
++    char line[512];
++    int n=snprintf(line,sizeof(line),
++        "Sumire prefabort tick=%llu slide=%x pc=%llx lr=%llx bt:",
++        mach_absolute_time(),slide,pc,lr);
++    uint64_t start=mach_absolute_time();
++    for (unsigned i=0;i<32 && fp && !(fp&7) && fp>=sp && fp-sp<=1048576ULL;i++) {
++        uint64_t frame[2];
++        if (n<0 || (unsigned)n+18>=sizeof(line) ||
++            mach_absolute_time()-start>76800 ||
++            vm_map_read_user(map,fp,frame,sizeof(frame))!=KERN_SUCCESS) break;
++        n+=snprintf(line+n,sizeof(line)-n," %llx",frame[1]);
++        if (frame[0]<=fp) break;
++        fp=frame[0];
++    }
++    printf("%s\n",line);
++}
++
+ /* Low volume UI sampler. Take the first thread only, with a per-call
+  * register snapshot. Do not touch the static full-dump scratch space. */
+ void sumire_ui_first_thread(task_t task, const char *name, int pid);

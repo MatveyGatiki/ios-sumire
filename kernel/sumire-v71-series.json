@@ -1,0 +1,760 @@
+{
+  "39": {
+    "xnu-diagnostic/osfmk/arm64/op2_snapshot.c": {
+      "before": "ec0fcabfc87d5372bf5e39566735e83674970fdb65d82b00249134f00a09b072",
+      "after": "753ae722d6e188110f24293b9589f8ace43166621e5c283a2f040a0d85107478"
+    },
+    "xnu-diagnostic/osfmk/kern/exception.c": {
+      "before": "f97bdf2fe7837b58ebef6317fb95e15c347ae73af21323ab7edcd89e936c2054",
+      "after": "be00dc2eb2e560062187f46627b25c20664d87dc218970f0e0fadfe4dbae6b62",
+      "crlf": [
+        671,
+        737
+      ]
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "b63639fe4a22b3ddf7f85f777175fc217054022abd8547c76370958d2a9982c2",
+      "after": "20678f218576ffd8b5fba001c857e7766411dfcdcdcf00651953df173c4f8ea3"
+    },
+    "xnu-diagnostic/bsd/dev/op2_usb.c": {
+      "before": "8d570bd53bf2c2b1ae4616b3820bac90fe01dce61ec73c91605dbc6bb5688d24",
+      "after": "0dfabb41908f626fa359f8ade8dbde70d6f16e1eacce54b0bac948c5185e2917"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Digitizer.cpp": {
+      "before": "d682a357761aab0e8026ea66f1cca5a5d5734109cea30852ec39370b22086bdc",
+      "after": "c492c1e79188971f9a0ccbd089699b7df61374d1ba40a299594f2589fd01b281"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Battery.cpp": {
+      "before": "6de32d4a28b8c767cf19ea885b1fc511c11e5b6575fe713d510822ca8c732c0d",
+      "after": "72c8a0761596e25160ca7c60842a3f4e71965f438f8175d159f039431910847d"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "618130fb453fc049395bdd6ac7f74c5acdae0d51780e3c1467c45f0573f8152f",
+      "after": "04efa0660ac17c436ab659c0cae3ded20446afd05194a06ad0c6688cdf58420f"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "d9b35afbd492744881c9bc1cdda45992022f7b6c3e8b2fc4c6a609f101334458",
+      "after": "01d01882af6a5c7a024feabd04ff4f7c42289dbcfa08b71e4440d236dddfca60"
+    }
+  },
+  "40": {
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "01d01882af6a5c7a024feabd04ff4f7c42289dbcfa08b71e4440d236dddfca60",
+      "after": "e14ee8bf5b14ff115ffd428141808a39933a796eec39c9972e3c5a15b1d4e962"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "20678f218576ffd8b5fba001c857e7766411dfcdcdcf00651953df173c4f8ea3",
+      "after": "da6a5186fa1bd8691ba373c0e4d873565851143a070ee0d2f99021beeb093ef5"
+    },
+    "xnu-diagnostic/bsd/dev/op2_usb.c": {
+      "before": "0dfabb41908f626fa359f8ade8dbde70d6f16e1eacce54b0bac948c5185e2917",
+      "after": "6c1ae8e03daebe7c6a034d54343c31a49784ccffe867ff83f9ee89b8364ef7d2"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "04efa0660ac17c436ab659c0cae3ded20446afd05194a06ad0c6688cdf58420f",
+      "after": "3813a443d212fe219d2bbca6f41e46b7f0acc5f9f8e3d7758d10ff8661db9df5"
+    }
+  },
+  "41": {
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "da6a5186fa1bd8691ba373c0e4d873565851143a070ee0d2f99021beeb093ef5",
+      "after": "8fb5ba30fcb900b4b0f8b889bfe96b6b58b20d5653ea06e0feadf32dd83d1ddb"
+    },
+    "xnu-diagnostic/bsd/vfs/vfs_syscalls.c": {
+      "before": "a63816d1ddc2d3bc95930d96d2f9adb36bed91235e151b53861af6fecd3700e4",
+      "after": "5103736910f9351475c5c4b9e4503dbdc45cf5d6e14f72f440e8b22854a7114d"
+    }
+  },
+  "42": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2GPU.cpp": {
+      "before": "d00ff458b3142e0b4e230be6c059d4104c1d24cf2a3d09448f1565cf64f097a8",
+      "after": "0997cff9570fe3ac30b6d4056b3a83510eb83f4d80200e6c868c7b35b10b2ef8"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Surface.cpp": {
+      "before": "af9c2ec860eec2e18f42bb5c4e13de45012208cb38e5ab2a2fe30d4c1cdf2f6f",
+      "after": "b182259346b26b6f05218cfa126b919414f54ebbc21ec58768e217ce5496109f"
+    },
+    "xnu-diagnostic/bsd/dev/op2_usb.c": {
+      "before": "6c1ae8e03daebe7c6a034d54343c31a49784ccffe867ff83f9ee89b8364ef7d2",
+      "after": "02fed220732742dec8b1006f389e24a6aad24e5f17b2dadd78e3bfc7142656a4"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "3813a443d212fe219d2bbca6f41e46b7f0acc5f9f8e3d7758d10ff8661db9df5",
+      "after": "c0b4091b16613583e923b71209327b874efc0067f105f2f2a3503f3c0de3b8c2"
+    }
+  },
+  "43": {
+    "xnu-diagnostic/bsd/vfs/vfs_syscalls.c": {
+      "before": "5103736910f9351475c5c4b9e4503dbdc45cf5d6e14f72f440e8b22854a7114d",
+      "after": "722d7c7e902449c4deae9445b1d81fe9aca25f2f3e01dcff36b052cecce6eaac"
+    },
+    "xnu-diagnostic/bsd/dev/op2_usb.c": {
+      "before": "02fed220732742dec8b1006f389e24a6aad24e5f17b2dadd78e3bfc7142656a4",
+      "after": "20da205b853b45250e43cdcb111733df69663ff0b388e5b179fee896dd330421"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2GPU.cpp": {
+      "before": "0997cff9570fe3ac30b6d4056b3a83510eb83f4d80200e6c868c7b35b10b2ef8",
+      "after": "9e4a85daed47c4187d0e55cf0e63d5709a0313cc5443b0ef29a31bb3b3ea5626"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Surface.cpp": {
+      "before": "b182259346b26b6f05218cfa126b919414f54ebbc21ec58768e217ce5496109f",
+      "after": "2181aae0117524e65f7867dc56f2d00c0537394fbd99e2eb06760fb9566fe2b9"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "c0b4091b16613583e923b71209327b874efc0067f105f2f2a3503f3c0de3b8c2",
+      "after": "350c2c1af82d96771addd47994c135faff10db862cb7c045398b2b4cc8e2879f"
+    }
+  },
+  "44": {
+    "xnu-diagnostic/bsd/vfs/vfs_syscalls.c": {
+      "before": "722d7c7e902449c4deae9445b1d81fe9aca25f2f3e01dcff36b052cecce6eaac",
+      "after": "e97e6652009ee7da3217b09bd5a2785e7595e850f9e7f9519952ef7f9dec8cf0"
+    },
+    "xnu-diagnostic/bsd/dev/op2_usb.c": {
+      "before": "20da205b853b45250e43cdcb111733df69663ff0b388e5b179fee896dd330421",
+      "after": "4cd163f395a59c059a9c059098e56a00c26235874e25c7c6528f57fcc97ba3b0"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "350c2c1af82d96771addd47994c135faff10db862cb7c045398b2b4cc8e2879f",
+      "after": "6fddab59e9f13ccc9fd0040689180a8ce51e005f9e9569708d2eda7130e930a0"
+    }
+  },
+  "45": {
+    "ios-base/userland/op2audio/OP2NullAudio.c": {
+      "before": "6bb104ec60300722aeff07d233abce66ed7d523665a99a462d7926f9e9f5232f",
+      "after": "e9e51125bb097c591b962fbf46c0a0e9a5c3cef09441faa77f8979280e90d5a8"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "97aab12d583515cc474f78c8faffc5f5e4097148454e12d4e012f414980a8ecb",
+      "after": "18163d6e1acef16ca998a13316162c1bb9f92bced87c9a72f18172f0b8d1febd"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "8fb5ba30fcb900b4b0f8b889bfe96b6b58b20d5653ea06e0feadf32dd83d1ddb",
+      "after": "e9b556ee76d87a2699cd4277589d73b5d6bc950777a4651d964d7f9408702baa"
+    },
+    "xnu-diagnostic/bsd/dev/op2_usb.c": {
+      "before": "4cd163f395a59c059a9c059098e56a00c26235874e25c7c6528f57fcc97ba3b0",
+      "after": "cc95856d328854e57436e5d5ba60da4b8de4f4d568710ba08afbe01af5063d56"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "6fddab59e9f13ccc9fd0040689180a8ce51e005f9e9569708d2eda7130e930a0",
+      "after": "6036b609e25257c4a1468a1e3e910b37c5e6ed334e0bbdd34cd8de6c04d805a8"
+    }
+  },
+  "46": {
+    "ios-base/userland/op2audio/OP2NullAudio.c": {
+      "before": "e9e51125bb097c591b962fbf46c0a0e9a5c3cef09441faa77f8979280e90d5a8",
+      "after": "68475c3aa8803291a9f9af9cb37f6ad82d3a6f7c36a77b75c0daa8a173af1a66"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "18163d6e1acef16ca998a13316162c1bb9f92bced87c9a72f18172f0b8d1febd",
+      "after": "eb0bdf17dba6cc4395b2a232919f323e2518621410ca5a757126a440e52cf0f0"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "e9b556ee76d87a2699cd4277589d73b5d6bc950777a4651d964d7f9408702baa",
+      "after": "09f1bc33e75721803d21151b8b23483253f44b47779e728178792a1d0d689df5"
+    },
+    "xnu-diagnostic/bsd/dev/op2_usb.c": {
+      "before": "cc95856d328854e57436e5d5ba60da4b8de4f4d568710ba08afbe01af5063d56",
+      "after": "d06fde9fe7c0869912f010b1ec4c1ffa5eea7348e85dc0cc5b8f34ee6ddcb0ea"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "6036b609e25257c4a1468a1e3e910b37c5e6ed334e0bbdd34cd8de6c04d805a8",
+      "after": "700c552e039eb2bf858376841f201131c763df95fca734783fe4a69c0864674d"
+    }
+  },
+  "47": {
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "e14ee8bf5b14ff115ffd428141808a39933a796eec39c9972e3c5a15b1d4e962",
+      "after": "a99468378031bdbb0b35497a6b528e3255d7515c21a9c88838500cbd85411386"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "700c552e039eb2bf858376841f201131c763df95fca734783fe4a69c0864674d",
+      "after": "e33f81110e3f805307e30c4ad894c18eb5c5ba2566abb2c0f984b75eb88e2ca8"
+    }
+  },
+  "48": {
+    "ios-base/userland/op2audio/OP2NullAudio.c": {
+      "before": "68475c3aa8803291a9f9af9cb37f6ad82d3a6f7c36a77b75c0daa8a173af1a66",
+      "after": "2cd6b60b3afeb90271b94c6e2827dc820a43078878779f4c814c7bd4ed6addc9"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "e33f81110e3f805307e30c4ad894c18eb5c5ba2566abb2c0f984b75eb88e2ca8",
+      "after": "354c4ad883924bb96cc2f1e6af082bd7ea5c31c7de55869ef469d42af5f6dd8a"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "eb0bdf17dba6cc4395b2a232919f323e2518621410ca5a757126a440e52cf0f0",
+      "after": "483fa2ad73f0acefe606563828066fef72d3fd5beb0f0d7f4450f38430036846"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "09f1bc33e75721803d21151b8b23483253f44b47779e728178792a1d0d689df5",
+      "after": "3dafb2d2b2d5d210b8eef52a0aa53ea59194bf076d2b75ff1f1e3f220eaf8849"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "a99468378031bdbb0b35497a6b528e3255d7515c21a9c88838500cbd85411386",
+      "after": "7ebb2f454e2e832a0efb66dc54acf31d6f25672fea89974310aab477ecfba1a6"
+    }
+  },
+  "49": {
+    "ios-base/userland/op2audio/OP2NullAudio.c": {
+      "before": "2cd6b60b3afeb90271b94c6e2827dc820a43078878779f4c814c7bd4ed6addc9",
+      "after": "47eeff750386ff48adf798db6f26aac0a523462fc3655b32d0ed72b90e8bb74d"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "3dafb2d2b2d5d210b8eef52a0aa53ea59194bf076d2b75ff1f1e3f220eaf8849",
+      "after": "bfb936b99dbdb2a50b7f7f61242a612bbc771e7834ddcc5c71375cff7881001a"
+    },
+    "xnu-diagnostic/bsd/kern/kern_sig.c": {
+      "before": "e4d6de56c2ab4a949a83713f1ba70c404bf097a4d47143eedc9cbd9eefd42e81",
+      "after": "9ef3eaeedb4b8399d16f19a6c4132a51b7bc6df9d2601f2394f90a6cc2f22f48"
+    },
+    "xnu-diagnostic/osfmk/kern/exception.c": {
+      "before": "be00dc2eb2e560062187f46627b25c20664d87dc218970f0e0fadfe4dbae6b62",
+      "after": "20a1741ddd18d31efad7b9aade0bbc56ea639d487d5dacf7fae96f45d5a00641",
+      "crlf": [
+        706,
+        772
+      ]
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Digitizer.cpp": {
+      "before": "c492c1e79188971f9a0ccbd089699b7df61374d1ba40a299594f2589fd01b281",
+      "after": "5b0504d7c30e9a3ec34ec47a020b53f0a471e06eb9fdfcef53a67cd6d8317cba"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "354c4ad883924bb96cc2f1e6af082bd7ea5c31c7de55869ef469d42af5f6dd8a",
+      "after": "be3e646b8a29e410df25b7e8557d78e79910c27abb89107cc3bd5d0d5e478d40"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "483fa2ad73f0acefe606563828066fef72d3fd5beb0f0d7f4450f38430036846",
+      "after": "ebd979b4158a9081a74146e3154343166c85fd4ebd56f535caeb7c710f8ea531"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "7ebb2f454e2e832a0efb66dc54acf31d6f25672fea89974310aab477ecfba1a6",
+      "after": "ddf337be47b2551c0d24bc423c66fbcae4eb36f49d23aad686d7d1389b676196"
+    }
+  },
+  "50": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "be3e646b8a29e410df25b7e8557d78e79910c27abb89107cc3bd5d0d5e478d40",
+      "after": "b70db327ece5f5e32be851de337c59604061073184a639d6ed0589c40ee89a72"
+    },
+    "xnu-diagnostic/osfmk/kern/exception.c": {
+      "before": "20a1741ddd18d31efad7b9aade0bbc56ea639d487d5dacf7fae96f45d5a00641",
+      "after": "ec046590cfc3a704d39dc7ca1e3d05ecee6fe7802396c8bbea68a2126eefc578",
+      "crlf": [
+        765,
+        831
+      ]
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "bfb936b99dbdb2a50b7f7f61242a612bbc771e7834ddcc5c71375cff7881001a",
+      "after": "c20ba509c80b1fcfa5b32439ba30fc2b3becd795f9a9cadb66e20a6f19914665"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "ddf337be47b2551c0d24bc423c66fbcae4eb36f49d23aad686d7d1389b676196",
+      "after": "658b3e6c2e1408123806cb8c39b244cb3b9c3461b079d62f2d4a27de7f0c8d46"
+    }
+  },
+  "51": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "b70db327ece5f5e32be851de337c59604061073184a639d6ed0589c40ee89a72",
+      "after": "82091db924a6cc64158a3dedb1ec8bd4f9c64fafdd20c00ed28781d2c8543203"
+    },
+    "xnu-diagnostic/osfmk/kern/exception.c": {
+      "before": "ec046590cfc3a704d39dc7ca1e3d05ecee6fe7802396c8bbea68a2126eefc578",
+      "after": "43b6bd257fad74cd119dce9cf8d6b3087d6925a31dffc8bae3db280019c8c48c",
+      "crlf": [
+        768,
+        834
+      ]
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "ebd979b4158a9081a74146e3154343166c85fd4ebd56f535caeb7c710f8ea531",
+      "after": "db2640da007f311f320fcea22d245798a90bcf842c8aa32f37a088df0c949a75"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "658b3e6c2e1408123806cb8c39b244cb3b9c3461b079d62f2d4a27de7f0c8d46",
+      "after": "32f97869503e5cd68c9c5b24b380b62bf9500b4a8c3aac8ab2796a199a69b264"
+    }
+  },
+  "52": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "82091db924a6cc64158a3dedb1ec8bd4f9c64fafdd20c00ed28781d2c8543203",
+      "after": "ccf5e78d6d7f14cd9e3fd9323be8127d2ca162663ab6e9419e08e75f7213455c"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "db2640da007f311f320fcea22d245798a90bcf842c8aa32f37a088df0c949a75",
+      "after": "fdf23868c6d6e75c0aba61bfe3db59af981f875bae9ff088ac98caefe6f07612"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "32f97869503e5cd68c9c5b24b380b62bf9500b4a8c3aac8ab2796a199a69b264",
+      "after": "b9daca3a5f4820e244174db492b4d88699c9b5da4cd7817278c98c316aafde39"
+    }
+  },
+  "53": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "ccf5e78d6d7f14cd9e3fd9323be8127d2ca162663ab6e9419e08e75f7213455c",
+      "after": "48ca3a0aa7d1c2f86bd4e656ecbd391a844c98b1020d3fddf1aec2f049ed9d0b"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "fdf23868c6d6e75c0aba61bfe3db59af981f875bae9ff088ac98caefe6f07612",
+      "after": "ea4c3385e74689ef9e1c719fb5ce4da77db2279e563d92715eefee2f38339ca0"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "b9daca3a5f4820e244174db492b4d88699c9b5da4cd7817278c98c316aafde39",
+      "after": "d7ea01586f473fce946aa0d2169431ca11c0c1eeb52f11c19dfb1e48cd289a92"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "c20ba509c80b1fcfa5b32439ba30fc2b3becd795f9a9cadb66e20a6f19914665",
+      "after": "821538123be40e2d93943c61505cea90494838f2918c0cfcbe2d9d51af0bd206"
+    },
+    "xnu-diagnostic/osfmk/kern/exception.c": {
+      "before": "43b6bd257fad74cd119dce9cf8d6b3087d6925a31dffc8bae3db280019c8c48c",
+      "after": "0886951c85c4fb820b2c9ababbfd36ba29c1ecbac1373f0fc64ea5935c4219f1",
+      "crlf": [
+        770,
+        836
+      ]
+    },
+    "xnu-diagnostic/bsd/kern/kern_sig.c": {
+      "before": "9ef3eaeedb4b8399d16f19a6c4132a51b7bc6df9d2601f2394f90a6cc2f22f48",
+      "after": "6a3679fa497950bd18c813b5bfb2859a5833e6e80c824af3b6a88140e2f553d1"
+    }
+  },
+  "54": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "48ca3a0aa7d1c2f86bd4e656ecbd391a844c98b1020d3fddf1aec2f049ed9d0b",
+      "after": "377ee40e6a6b6e176d678964e506ae0acb888f9e3176f62e46850f8a537db2e9"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "ea4c3385e74689ef9e1c719fb5ce4da77db2279e563d92715eefee2f38339ca0",
+      "after": "49d85648e0a7391b42bbcbec9ce62f5dab2eb6c04e4c552264f35573cdb80c4c"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "d7ea01586f473fce946aa0d2169431ca11c0c1eeb52f11c19dfb1e48cd289a92",
+      "after": "d00950e9fc6658167044d82ffc2e9b891cff48c437f781fc7d03fb54c1839f6e"
+    },
+    "xnu-diagnostic/bsd/kern/kern_sig.c": {
+      "before": "6a3679fa497950bd18c813b5bfb2859a5833e6e80c824af3b6a88140e2f553d1",
+      "after": "886c58c265925d14a4c8436bc7d2e6d6ee7b848d91ed5926654123845a59a577"
+    },
+    "xnu-diagnostic/osfmk/kern/exception.c": {
+      "before": "0886951c85c4fb820b2c9ababbfd36ba29c1ecbac1373f0fc64ea5935c4219f1",
+      "after": "e02aea96e34a4ffd687d3018c84c615d4e8547c3ebecbf8e460a8ded2d5a9ccd",
+      "crlf": [
+        774,
+        840
+      ]
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "821538123be40e2d93943c61505cea90494838f2918c0cfcbe2d9d51af0bd206",
+      "after": "240d21c768cf1ef3e187ab378c01e13d246c75ecea3ac99220b5d488b7107bba"
+    }
+  },
+  "55": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "377ee40e6a6b6e176d678964e506ae0acb888f9e3176f62e46850f8a537db2e9",
+      "after": "ba9b5a1728043546a7963a32187ca916ee34ca57c26640d6a24118313c03a2d2"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "240d21c768cf1ef3e187ab378c01e13d246c75ecea3ac99220b5d488b7107bba",
+      "after": "22b449d7802700e16480c48008775ad8e37d7ef948c3e3fe322020dd1bfcf0a3"
+    },
+    "xnu-diagnostic/bsd/kern/kern_proc.c": {
+      "before": "a9c1dcb930ee9f204fb06fb0592d01b779213cfbef0ab6cec2dba6889f5f4279",
+      "after": "bd3c640952aaec32bb05f8bc35b4cd4f67b500ead31b8ffd69ce2759eec18d46"
+    },
+    "xnu-diagnostic/bsd/vfs/vfs_syscalls.c": {
+      "before": "e97e6652009ee7da3217b09bd5a2785e7595e850f9e7f9519952ef7f9dec8cf0",
+      "after": "5042d601a82192495d2d722e75987cc56efbc6eeea008b0e6d10d0bed4d08874"
+    }
+  },
+  "56": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "ba9b5a1728043546a7963a32187ca916ee34ca57c26640d6a24118313c03a2d2",
+      "after": "e16a3ce4b50a5e03dcf2c741b0124597f46f9e5bdcde254b8a1a601421f39b40"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "49d85648e0a7391b42bbcbec9ce62f5dab2eb6c04e4c552264f35573cdb80c4c",
+      "after": "01738d39bc0af577be95ab1acac6a03cb6c9bc8a15bcc2a30eb224fbcd66fbd8"
+    },
+    "ios-base/userland/op2audio/OP2NullAudio.c": {
+      "before": "47eeff750386ff48adf798db6f26aac0a523462fc3655b32d0ed72b90e8bb74d",
+      "after": "034cb83a4757a3cf80916a2574d2ead5337f0df4767e01435606f16df37613db"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "22b449d7802700e16480c48008775ad8e37d7ef948c3e3fe322020dd1bfcf0a3",
+      "after": "874bb69d20c492bd284816855e239fd8c4a0fc079aec8f1c660051c6024320bc"
+    }
+  },
+  "57": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "e16a3ce4b50a5e03dcf2c741b0124597f46f9e5bdcde254b8a1a601421f39b40",
+      "after": "577faf2afef7016b2eb875cbc8b99eb77aca2137033a45fb8f743762bcb02ab3"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "874bb69d20c492bd284816855e239fd8c4a0fc079aec8f1c660051c6024320bc",
+      "after": "f3d21a55f2f1ffb3b1358b0188d76e8c065b45ae73a090b52b511bab52cb1181"
+    }
+  },
+  "58": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "577faf2afef7016b2eb875cbc8b99eb77aca2137033a45fb8f743762bcb02ab3",
+      "after": "51ee81028b5b3c98b6292f91e2e672a7a684863078455ef039172e29f09d3fcf"
+    },
+    "xnu-diagnostic/osfmk/kern/exception.c": {
+      "before": "e02aea96e34a4ffd687d3018c84c615d4e8547c3ebecbf8e460a8ded2d5a9ccd",
+      "after": "1ad1061ee69a5da872292f7cd7194775f5689c82572342c8b8c21af21837ce21",
+      "crlf": [
+        776,
+        842
+      ]
+    },
+    "xnu-diagnostic/bsd/kern/kern_sig.c": {
+      "before": "886c58c265925d14a4c8436bc7d2e6d6ee7b848d91ed5926654123845a59a577",
+      "after": "0feed5c0ff37575a022cd58f3bececc8b911ee7c75814e1e50c423e354f6e1db"
+    },
+    "xnu-diagnostic/bsd/kern/kern_proc.c": {
+      "before": "bd3c640952aaec32bb05f8bc35b4cd4f67b500ead31b8ffd69ce2759eec18d46",
+      "after": "07c840aee7770b85de75c5a6f2bf8fecc3b20ebd5998e51a5282996c3a8cfb1c"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "01738d39bc0af577be95ab1acac6a03cb6c9bc8a15bcc2a30eb224fbcd66fbd8",
+      "after": "1efe6c38462f6db9f4c15ebf0b87f23a9e35a14b03e824fb7610fbae5d8b8f07"
+    },
+    "xnu-diagnostic/bsd/vfs/vfs_syscalls.c": {
+      "before": "5042d601a82192495d2d722e75987cc56efbc6eeea008b0e6d10d0bed4d08874",
+      "after": "bef500e72c0adafb9987da16622a12a7d2bace55f6aaa7c2dbda9f8f5a5714aa"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "f3d21a55f2f1ffb3b1358b0188d76e8c065b45ae73a090b52b511bab52cb1181",
+      "after": "5d7d84c0d12abdf97a2fbf62a7c4306e065ed42e34059d9ed4ac15d5669e020c"
+    }
+  },
+  "59": {
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "d00950e9fc6658167044d82ffc2e9b891cff48c437f781fc7d03fb54c1839f6e",
+      "after": "7d01dbf952fecc35896ade68298ba46133e0e5fbb964e309c37b066f55471799"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "1efe6c38462f6db9f4c15ebf0b87f23a9e35a14b03e824fb7610fbae5d8b8f07",
+      "after": "59acfe17654252c4cfe3c8f4f293c5159c8d40340cb85dbd83dc89755681f031"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "51ee81028b5b3c98b6292f91e2e672a7a684863078455ef039172e29f09d3fcf",
+      "after": "25b7c141710b7c571cd1e6c417802b8755eaa8e3519b68c134d74ce2b0fe5720"
+    },
+    "xnu-diagnostic/osfmk/arm64/op2_snapshot.c": {
+      "before": "753ae722d6e188110f24293b9589f8ace43166621e5c283a2f040a0d85107478",
+      "after": "b5339a2b843ff31500805594f6eb51f79458e689e390520fbd4373e944bb750b"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "5d7d84c0d12abdf97a2fbf62a7c4306e065ed42e34059d9ed4ac15d5669e020c",
+      "after": "3b5de6aa8b9ace7006969b46f46cc91d08553c9e51abfa5e07bd2be95f9cc30f"
+    },
+    "xnu-diagnostic/bsd/kern/kern_proc.c": {
+      "before": "07c840aee7770b85de75c5a6f2bf8fecc3b20ebd5998e51a5282996c3a8cfb1c",
+      "after": "6b041034b8720258ba1a491fff686e01d07df213cfba67e6ae021a34aa44c502"
+    }
+  },
+  "60": {
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "7d01dbf952fecc35896ade68298ba46133e0e5fbb964e309c37b066f55471799",
+      "after": "93f27b4f35d327cbe973c57e4e2ce9f02b65c770a95adcac6f20c4424d39a615"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "25b7c141710b7c571cd1e6c417802b8755eaa8e3519b68c134d74ce2b0fe5720",
+      "after": "b06a2e2b558085cd1b13ce6c56ddc09c0c57d85f96cbc8a2109dbfdae1d77de1"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "59acfe17654252c4cfe3c8f4f293c5159c8d40340cb85dbd83dc89755681f031",
+      "after": "a5d1ac08a8976c13124c5a591144308cf2823a713cbb3d093e95fad0a0f9b2c0"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "3b5de6aa8b9ace7006969b46f46cc91d08553c9e51abfa5e07bd2be95f9cc30f",
+      "after": "9a25a4a748a4c82c0feeff5777f86a5272efa6070b5783035cf9c9f96d01f7d9"
+    },
+    "xnu-diagnostic/bsd/kern/kern_sig.c": {
+      "before": "0feed5c0ff37575a022cd58f3bececc8b911ee7c75814e1e50c423e354f6e1db",
+      "after": "7074b603ca2a0f7fab937e929c4b4c851298ce6019d34e01a032244ae502eddc"
+    },
+    "xnu-diagnostic/osfmk/kern/exception.c": {
+      "before": "1ad1061ee69a5da872292f7cd7194775f5689c82572342c8b8c21af21837ce21",
+      "after": "dc8acc18853805859e1f4b7c2300f5da891379371dc1cacfb8cedca91c77bab9",
+      "crlf": [
+        778,
+        844
+      ]
+    },
+    "xnu-diagnostic/bsd/kern/kern_proc.c": {
+      "before": "6b041034b8720258ba1a491fff686e01d07df213cfba67e6ae021a34aa44c502",
+      "after": "ac1c70d147bebc3f6173286e0de144643c42c7602763219d647731dacb72116e"
+    }
+  },
+  "61": {
+    "ios-base/userland/op2audio/OP2NullAudio.c": {
+      "before": "034cb83a4757a3cf80916a2574d2ead5337f0df4767e01435606f16df37613db",
+      "after": "b01255213d4db8af8fb19386dab36567a8ec96d1e623c1dacfd726fb18cc4296"
+    },
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "b06a2e2b558085cd1b13ce6c56ddc09c0c57d85f96cbc8a2109dbfdae1d77de1",
+      "after": "d04403b63fc4d6837ad8be6d42f9537b064988b488c822de5ddaf8480017395b"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "9a25a4a748a4c82c0feeff5777f86a5272efa6070b5783035cf9c9f96d01f7d9",
+      "after": "92e68f1f74328d6b9c9916bbbc65ce998e81e2b4f613f7241dda0bf3a8f4bb33"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "a5d1ac08a8976c13124c5a591144308cf2823a713cbb3d093e95fad0a0f9b2c0",
+      "after": "8820646f98bf837a6f3fb4dda3d29e8c1fc7f557435b4e97a87f9bddd7d38aec"
+    },
+    "xnu-diagnostic/bsd/kern/kern_proc.c": {
+      "before": "ac1c70d147bebc3f6173286e0de144643c42c7602763219d647731dacb72116e",
+      "after": "8c6ae0cbe06f1475430fc9d769026cd7516f552b97c6f5d1bbad248f267adb97"
+    }
+  },
+  "62": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "d04403b63fc4d6837ad8be6d42f9537b064988b488c822de5ddaf8480017395b",
+      "after": "a02bb4c3bc4ebb2350eee2d7add0d4f5f2db1aa0e0cf0bdb28595a62bccc420a"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "92e68f1f74328d6b9c9916bbbc65ce998e81e2b4f613f7241dda0bf3a8f4bb33",
+      "after": "ccd7fdb24cc2ee075bd6fb081d95d620d0a159fca7dc1f389afa797a4e039bc8"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "8820646f98bf837a6f3fb4dda3d29e8c1fc7f557435b4e97a87f9bddd7d38aec",
+      "after": "e654c80db7c3f68703b8d965efec9adbbe25e92d0b2a5a4b90c5cd3e13802901"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "93f27b4f35d327cbe973c57e4e2ce9f02b65c770a95adcac6f20c4424d39a615",
+      "after": "93470a83752a9e20b6c41e5bd3c6f6274b25627b1cc3552e991f7f5d3dab3eab"
+    }
+  },
+  "63": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "a02bb4c3bc4ebb2350eee2d7add0d4f5f2db1aa0e0cf0bdb28595a62bccc420a",
+      "after": "4cc4daf007e89ae9abcfebc55c4ce24d1ce768e13714879c50c9849444d0ba13"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "ccd7fdb24cc2ee075bd6fb081d95d620d0a159fca7dc1f389afa797a4e039bc8",
+      "after": "1fd0aaafd854aa88396f40d1b51f0b0ec448149bb92b2425c5d00adabf0e4980"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "e654c80db7c3f68703b8d965efec9adbbe25e92d0b2a5a4b90c5cd3e13802901",
+      "after": "d52769ee5290f6dc752b42fd0447d764bb45443c71be20375e9c30b2e9eedf0a"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "93470a83752a9e20b6c41e5bd3c6f6274b25627b1cc3552e991f7f5d3dab3eab",
+      "after": "2f42e75522008a12136b1665cfd2094da3ff56da5454bffc1376565c8c80d9a8"
+    }
+  },
+  "64": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "4cc4daf007e89ae9abcfebc55c4ce24d1ce768e13714879c50c9849444d0ba13",
+      "after": "55884ff2778cfecd8913fbe15f2f3119c8659f665f864f23c131f8d9f2ddaab4"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "1fd0aaafd854aa88396f40d1b51f0b0ec448149bb92b2425c5d00adabf0e4980",
+      "after": "4c6c2e91ff353c2ccec584bf56c46faea6dc6b1e38b45e6e25bf67f6089d4ee1"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "2f42e75522008a12136b1665cfd2094da3ff56da5454bffc1376565c8c80d9a8",
+      "after": "3c034067da9a2c420ee7b9b7747f65a4e91146e7488db2323c8f7615321fd673"
+    }
+  },
+  "65": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "55884ff2778cfecd8913fbe15f2f3119c8659f665f864f23c131f8d9f2ddaab4",
+      "after": "55b3dd0badae025a072fa2640ce46ea7a869e8de159830250e45378816cd39f0"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "4c6c2e91ff353c2ccec584bf56c46faea6dc6b1e38b45e6e25bf67f6089d4ee1",
+      "after": "9b0df2af871f46658470e3aed36eb00760ca24d1d732889fab9d387fdeb00d79"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "d52769ee5290f6dc752b42fd0447d764bb45443c71be20375e9c30b2e9eedf0a",
+      "after": "ecca88b3208a7cb8eae3c8e8a0a7f2949a53e74d5cd1a27362b71d3900b1934c"
+    },
+    "xnu-diagnostic/osfmk/kern/exception.c": {
+      "before": "dc8acc18853805859e1f4b7c2300f5da891379371dc1cacfb8cedca91c77bab9",
+      "after": "5ce002545a7b628161aec1e786e877ab7f129bdf55024a088b0a3e6291e7041d",
+      "crlf": [
+        780,
+        846
+      ]
+    },
+    "xnu-diagnostic/bsd/kern/kern_sig.c": {
+      "before": "7074b603ca2a0f7fab937e929c4b4c851298ce6019d34e01a032244ae502eddc",
+      "after": "7d1ebb94741845b308b9fa8c34be2baa760a966d896dd01ea327a35167ce4c96"
+    }
+  },
+  "66": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "55b3dd0badae025a072fa2640ce46ea7a869e8de159830250e45378816cd39f0",
+      "after": "b937feb795902c29b78551348bd20d297ecff22f9c0f8ba0f2ec88cfcbbc0bc5"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "9b0df2af871f46658470e3aed36eb00760ca24d1d732889fab9d387fdeb00d79",
+      "after": "933e10e7ecaf746fd4093e31ca1d2d25bf641b6d0360c6b4de801c66aa9c3ab4"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "3c034067da9a2c420ee7b9b7747f65a4e91146e7488db2323c8f7615321fd673",
+      "after": "3e0206e6452b6b0335ba2c9e9380b2a045ded5193bd418c0000403c627a109b9"
+    }
+  },
+  "67": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "b937feb795902c29b78551348bd20d297ecff22f9c0f8ba0f2ec88cfcbbc0bc5",
+      "after": "11aa52fc4dced5134800eaa4ce3d81e7df22fd608e0ebf6a7ca67c42cf6ee1bc"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "933e10e7ecaf746fd4093e31ca1d2d25bf641b6d0360c6b4de801c66aa9c3ab4",
+      "after": "e80b2229d0b674b904927ccd044662959374ef44b3cfa8e1992003a8ddd61f0e"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "ecca88b3208a7cb8eae3c8e8a0a7f2949a53e74d5cd1a27362b71d3900b1934c",
+      "after": "f58d3e9d3abacca7014fe0721a126fb82a8a847df7c086cb5c17139aaa9c0de3"
+    },
+    "xnu-diagnostic/osfmk/kern/exception.c": {
+      "before": "5ce002545a7b628161aec1e786e877ab7f129bdf55024a088b0a3e6291e7041d",
+      "after": "698869c271296bd505271af65ce15e66084abb2d956600cef650657cea4edcd9",
+      "crlf": [
+        786,
+        852
+      ]
+    },
+    "xnu-diagnostic/bsd/kern/kern_sig.c": {
+      "before": "7d1ebb94741845b308b9fa8c34be2baa760a966d896dd01ea327a35167ce4c96",
+      "after": "456d6e773f6340a4fd09bc5e45f09c1e96dca03c1562f53e499c82818467bfa8"
+    },
+    "xnu-diagnostic/bsd/vfs/vfs_syscalls.c": {
+      "before": "bef500e72c0adafb9987da16622a12a7d2bace55f6aaa7c2dbda9f8f5a5714aa",
+      "after": "81cf0800f4a59f64c332c6677a93f11910889e59140d65e2f0d17687c7a4cec4"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "3e0206e6452b6b0335ba2c9e9380b2a045ded5193bd418c0000403c627a109b9",
+      "after": "448ee6b9339508d7e1c1a1d1a4a31a490b349509725b1af6678ddcbbd95688f5"
+    }
+  },
+  "68": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "11aa52fc4dced5134800eaa4ce3d81e7df22fd608e0ebf6a7ca67c42cf6ee1bc",
+      "after": "ce2bd70ab707a0fbbf5edd3d23c64ad2da816335eead0fb7e05b8c26ef672dac"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "e80b2229d0b674b904927ccd044662959374ef44b3cfa8e1992003a8ddd61f0e",
+      "after": "6c59f484a578c6264f956e12d3335947a5c82a4401a91d68f22f4ae369aab9b8"
+    },
+    "xnu-diagnostic/bsd/vfs/vfs_syscalls.c": {
+      "before": "81cf0800f4a59f64c332c6677a93f11910889e59140d65e2f0d17687c7a4cec4",
+      "after": "aa39f2c4e5788f88e37834ca704331f26bda00d9dff7e8051a8b85816187591f"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "f58d3e9d3abacca7014fe0721a126fb82a8a847df7c086cb5c17139aaa9c0de3",
+      "after": "ca9d4b3b41fc092711534de12facdbe779b03afda66e508761c51757953271dd"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "448ee6b9339508d7e1c1a1d1a4a31a490b349509725b1af6678ddcbbd95688f5",
+      "after": "6ab19cadb29a1298fb752a1ce0df671416f255994a45bef109b633feaafecd14"
+    }
+  },
+  "69": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "ce2bd70ab707a0fbbf5edd3d23c64ad2da816335eead0fb7e05b8c26ef672dac",
+      "after": "881a30a944f9ada0d8a69f092b2a96f6b4be41304ec3f104e9caca7d7b02ceb5"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "6c59f484a578c6264f956e12d3335947a5c82a4401a91d68f22f4ae369aab9b8",
+      "after": "762add0a6972e8104ade479ce41ffb774aec98b54caec6769272eddf806ef664"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "ca9d4b3b41fc092711534de12facdbe779b03afda66e508761c51757953271dd",
+      "after": "d15b926cba30a0f628e26ba64df24b3805874ab8a7efa8c6990a47a5f6e187a7"
+    },
+    "xnu-diagnostic/bsd/kern/kern_sig.c": {
+      "before": "456d6e773f6340a4fd09bc5e45f09c1e96dca03c1562f53e499c82818467bfa8",
+      "after": "aac094d225e5795e3b8f4437a4f1fcb340cb888377440a24b23caec9299f43dc"
+    },
+    "xnu-diagnostic/osfmk/kern/exception.c": {
+      "before": "698869c271296bd505271af65ce15e66084abb2d956600cef650657cea4edcd9",
+      "after": "7645d5a47abbf5eb427b38df426243f02908db20bdbf9fc92911d431d69d22c9",
+      "crlf": [
+        841,
+        907
+      ]
+    },
+    "xnu-diagnostic/bsd/vfs/vfs_syscalls.c": {
+      "before": "aa39f2c4e5788f88e37834ca704331f26bda00d9dff7e8051a8b85816187591f",
+      "after": "a663d4a080bee29c65112cdb5cd59ea3ec668daa6c3bf2be62573e800cd03a4d"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "6ab19cadb29a1298fb752a1ce0df671416f255994a45bef109b633feaafecd14",
+      "after": "4e930226e7b6f3e90cafa7087c582c52c5ce809df8efae495fa60dbdfe2d8f18"
+    }
+  },
+  "70": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "881a30a944f9ada0d8a69f092b2a96f6b4be41304ec3f104e9caca7d7b02ceb5",
+      "after": "c1bdcceaf047b7ad14c6beed2958675bcce75102b1d319a13270a9209ac36469"
+    },
+    "xnu-diagnostic/bsd/dev/op2_usb.c": {
+      "before": "d06fde9fe7c0869912f010b1ec4c1ffa5eea7348e85dc0cc5b8f34ee6ddcb0ea",
+      "after": "567a1742dfeb004b8ecefe0f6a5a128060180f3d2c19f2d7d8a005881cc3c951"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "762add0a6972e8104ade479ce41ffb774aec98b54caec6769272eddf806ef664",
+      "after": "a6fa32b348b968cba1a411ecd2e6020609dd991c0f322aff99914b72446514fa"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "d15b926cba30a0f628e26ba64df24b3805874ab8a7efa8c6990a47a5f6e187a7",
+      "after": "ef0237263645484a7d45ce6968488d05f9a9d16038ecd84d798bf2800f1f6004"
+    },
+    "xnu-diagnostic/bsd/vfs/vfs_syscalls.c": {
+      "before": "a663d4a080bee29c65112cdb5cd59ea3ec668daa6c3bf2be62573e800cd03a4d",
+      "after": "d7de9337e4000f273abad783451fc404bd0a3cf61508fc880faf84e216944d33"
+    },
+    "xnu-diagnostic/bsd/kern/kern_proc.c": {
+      "before": "8c6ae0cbe06f1475430fc9d769026cd7516f552b97c6f5d1bbad248f267adb97",
+      "after": "24d895b3fd178517bdf468df67d1e07c18b027a9a31cfbc06cbdf4ca902a650f"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "4e930226e7b6f3e90cafa7087c582c52c5ce809df8efae495fa60dbdfe2d8f18",
+      "after": "f131fc0e700fdd557c0ed957af11a6ec0c8258d39df76ecf3d26f4cac646bed1"
+    }
+  },
+  "71": {
+    "xnu-diagnostic/iokit/Kernel/arm/OP2Framebuffer.cpp": {
+      "before": "c1bdcceaf047b7ad14c6beed2958675bcce75102b1d319a13270a9209ac36469",
+      "after": "d501f5557acad105b4b0d0b218e1ef12aa6ef3afe65ee9db092da9eb3cb7b022"
+    },
+    "xnu-diagnostic/osfmk/arm64/op2_snapshot.c": {
+      "before": "b5339a2b843ff31500805594f6eb51f79458e689e390520fbd4373e944bb750b",
+      "after": "33ae6eb5785f11bc70fd9f4b390a3085c8de618568b896918fecd3b931e7ee99"
+    },
+    "ios-base/userland/op2audio/OP2NullAudio.c": {
+      "before": "b01255213d4db8af8fb19386dab36567a8ec96d1e623c1dacfd726fb18cc4296",
+      "after": "e55372ae521983cbf108af939ed14faca6a56f0187ff74c856219928aded039c"
+    },
+    "xnu-diagnostic/bsd/kern/kdebug.c": {
+      "before": "ef0237263645484a7d45ce6968488d05f9a9d16038ecd84d798bf2800f1f6004",
+      "after": "f250575014d5446984ddac20fc2597b42ce6c8d1401ea00101c3e240ec378f45"
+    },
+    "ios-base/userland/OP2Metal/OP2Metal.m": {
+      "before": "f131fc0e700fdd557c0ed957af11a6ec0c8258d39df76ecf3d26f4cac646bed1",
+      "after": "b0543d3d90522d1dafc0556d3f16ca6c6026a7a8c4e19be04f7e84c242461a43"
+    },
+    "xnu-diagnostic/bsd/dev/op2_usb.c": {
+      "before": "567a1742dfeb004b8ecefe0f6a5a128060180f3d2c19f2d7d8a005881cc3c951",
+      "after": "e04d82f496a49017b4f7939d86b1a0997edda3e5950ccaf270bd3f521cdb325e"
+    },
+    "xnu-diagnostic/bsd/dev/op2_emmc.c": {
+      "before": "a6fa32b348b968cba1a411ecd2e6020609dd991c0f322aff99914b72446514fa",
+      "after": "f90eeb9fd238ea906911e7390b4a414cda9c3b0bac4db4b96434ff940308de97"
+    },
+    "xnu-diagnostic/bsd/kern/kern_proc.c": {
+      "before": "24d895b3fd178517bdf468df67d1e07c18b027a9a31cfbc06cbdf4ca902a650f",
+      "after": "408470f68b63bef04ebd37fb982d49e692116a6639b2d7fd9bef8ca041d80b0c"
+    }
+  }
+}

@@ -6,13 +6,22 @@
 *.hfs
 *.ipsw
 *.simg
+*.sparse
+*.apfs
+*.dtb
 *.tar
 *.zip
+*.bundle
 
 # Артефакты сборки
 *.o
 *-linked
 *-static
+build/
+outputs/
+target/
+__pycache__/
+*.py[cod]
 
 # Выгрузки с устройства
 dtb/

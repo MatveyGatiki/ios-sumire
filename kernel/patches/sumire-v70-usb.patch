@@ -1,0 +1,174 @@
+--- a/bsd/dev/op2_usb.c
++++ b/bsd/dev/op2_usb.c
+@@ -442,11 +442,114 @@
+ 
+ static volatile int in_busy, out_armed;
+ 
++#if defined(ARM64_BOARD_SUMIRE)
++/* Sumire v70. Разовый приём заранее заданного файла в RAM перед корнем.
++ * По USB не передаются длины, адреса, команды или имена файлов. Никаких
++ * обращений к терминалу, включая запоздавшие данные после отказа.
++ * Время работы и публикация принадлежат потоку инициализации eMMC.
++ * Только служебный поток USB копирует завершённые передачи из DMA. */
++#define S70_DMA 0x6000u
++#define S70_TRANSFER 8192u
++_Static_assert(S70_DMA >= OFF_ECM_TX + ECM_FRAME_MAX && S70_DMA + S70_TRANSFER <= MEM_BYTES &&
++    !(S70_TRANSFER % 512u) && !(S70_DMA % 64u), "overlapping bulk OUT");
++enum { S70_IDLE, S70_WAIT, S70_COPY, S70_DONE, S70_FAILED };
++static unsigned s70_dedicated, s70_status, s70_count;
++static uint8_t *s70_destination;
++static unsigned s70_limit;
++extern uint64_t ml_get_timebase(void);
++int sumire_usb_profile(uint8_t *buffer, unsigned capacity, unsigned code);
++static unsigned
++s70_state(void)
++{
++    return __atomic_load_n(&s70_status,__ATOMIC_ACQUIRE);
++}
++static bool
++s70_take(unsigned to)
++{
++    unsigned wanted=S70_WAIT;
++    return __atomic_compare_exchange_n(&s70_status,&wanted,to,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
++}
++static void
++s70_drop(void)
++{
++    (void)s70_take(S70_FAILED);
++}
++static void
++s70_receive(const uint8_t *data, unsigned left, unsigned status)
++{
++    if (!s70_take(S70_COPY)) return;
++    unsigned n=__atomic_load_n(&s70_count,__ATOMIC_RELAXED);
++    unsigned next=S70_FAILED;
++    if (data && !(status & 1u) && left <= S70_TRANSFER && n <= s70_limit &&
++        S70_TRANSFER-left <= s70_limit-n) {
++        unsigned size=S70_TRANSFER-left;
++        if (size) memcpy(s70_destination+n,data,size);
++        n+=size;
++        __atomic_store_n(&s70_count,n,__ATOMIC_RELEASE);
++        next=n==s70_limit ? S70_DONE : S70_WAIT;
++    }
++    __atomic_store_n(&s70_status,next,__ATOMIC_RELEASE);
++}
++int
++sumire_usb_profile(uint8_t *buffer, unsigned capacity, unsigned code)
++{
++    if (!__atomic_load_n(&s70_dedicated,__ATOMIC_ACQUIRE) ||
++        !buffer || !capacity || capacity>160u*1024u*1024u ||
++        capacity % S70_TRANSFER || s70_state()!=S70_IDLE) return EINVAL;
++    s70_destination=buffer;
++    s70_limit=capacity;
++    uint64_t start=ml_get_timebase(),progress=start;
++    unsigned seen=0,mark=0;
++    __atomic_store_n(&s70_status,S70_WAIT,__ATOMIC_RELEASE);
++    printf("Sumire v70 USB ready bytes=%u code=%08x\n",capacity,code);
++    for (;;) {
++        unsigned state=s70_state();
++        if (state==S70_DONE || state==S70_FAILED) break;
++        uint64_t now=ml_get_timebase();
++        unsigned n=__atomic_load_n(&s70_count,__ATOMIC_ACQUIRE);
++        if (n!=seen) { seen=n; progress=now; }
++        if (n/16777216u>mark) {
++            mark=n/16777216u;
++            printf("Sumire v70 USB received=%u\n",n);
++        }
++        if (now-start > 75000ULL*19200 || now-progress > (seen ? 4500ULL : 8000ULL)*19200) {
++            /* Если копирование уже началось, ни одного байта после
++             * освобождения памяти записать нельзя. Ждём его конца. */
++            if (s70_take(S70_FAILED)) break;
++        }
++        IOSleep(5);
++    }
++    unsigned n=__atomic_load_n(&s70_count,__ATOMIC_ACQUIRE);
++    s70_destination=NULL;
++    int rc=(s70_state()==S70_DONE && n==capacity) ? 0 : EIO;
++    printf("Sumire v70 USB finished=%u rc=%d ms=%u\n",n,rc,
++        (unsigned)((ml_get_timebase()-start)/19200ULL));
++    return rc;
++}
++
++#endif
++
++static bool
++s70_bulk(void)
++{
++#if defined(ARM64_BOARD_SUMIRE)
++    return __atomic_load_n(&s70_dedicated,__ATOMIC_ACQUIRE)!=0;
++#else
++    return false;
++#endif
++}
++
+ static void
+ out_arm(void)
+ {
+-	trb(OFF_TRBOUT, PA(OFF_OUT), 512, TRB_HWO | TRB_LST | TRB_ISP_IMI | TRB_IOC | TRBCTL_NORMAL);
+-	civac(OFF_OUT, 512);
++	unsigned addr=OFF_OUT, size=512;
++#if defined(ARM64_BOARD_SUMIRE)
++    if (s70_bulk()) { addr=S70_DMA; size=S70_TRANSFER; }
++#else
++    (void)s70_bulk();
++#endif
++    trb(OFF_TRBOUT, PA(addr), size, TRB_HWO | TRB_LST | TRB_ISP_IMI | TRB_IOC | TRBCTL_NORMAL);
++	civac(addr, size);
+ 	int r = start_xfer(EP_BULK_OUT, OFF_TRBOUT);
+ 	out_armed = r >= 0;
+ 	if (!out_armed)
+@@ -750,7 +853,10 @@
+ static void
+ set_configuration(int cfg)
+ {
+-	if (cfg == 0) {
++    if (cfg == 0) {
++#if defined(ARM64_BOARD_SUMIRE)
++        if (s70_bulk() && usb_configured) s70_drop();
++#endif
+ 		usb_configured = 0;
+ 		ecm_alt = 0;
+ 		ecm_notify_busy = 0;
+@@ -927,8 +1033,11 @@
+ 		ev_logged++;
+ 		printf("OP2 USB: device event %d (DSTS %08x)\n", evt, RD(DSTS));
+ 	}
+-	switch (evt) {
+-	case 0:   /* disconnect */
++#if defined(ARM64_BOARD_SUMIRE)
++    if (s70_bulk() && usb_configured && (evt==0 || evt==1)) s70_drop();
++#endif
++    switch (evt) {
++    case 0:   /* disconnect */
+ 		usb_configured = 0;
+ 		break;
+ 	case 1:   /* USB reset */
+@@ -983,7 +1092,16 @@
+ 	} else if (ep == EP_BULK_OUT) {
+ 		civac(OFF_TRBOUT, 16);
+ 		uint32_t left = ((volatile uint32_t *)(void *)(mem + OFF_TRBOUT))[2] & 0xffffff;
+-		uint32_t got = 512 - left;
++#if defined(ARM64_BOARD_SUMIRE)
++        if (s70_bulk()) {
++            civac(S70_DMA,S70_TRANSFER);
++            if (out_armed && usb_configured) s70_receive(mem+S70_DMA,left,(unsigned)status);
++            else s70_drop();
++            if (usb_configured) out_arm();
++            return;
++        }
++#endif
++        uint32_t got = left <= 512 ? 512 - left : 0;
+ 		civac(OFF_OUT, 512);
+ 		for (uint32_t i = 0; i < got; i++)
+ 			in_byte(mem[OFF_OUT + i]);
+@@ -1351,6 +1469,10 @@
+     PE_parse_boot_argn("op2usb", &en, sizeof(en));
+ #if defined(ARM64_BOARD_SUMIRE)
+     PE_parse_boot_argn("sumire_stack", &sumire_tags, sizeof(sumire_tags));
++    int profile=0;
++    PE_parse_boot_argn("sumire_var",&profile,sizeof(profile));
++    if (sumire_tags==4 && profile==3)
++        __atomic_store_n(&s70_dedicated,1u,__ATOMIC_RELEASE);
+ #endif
+ 	if (!en)
+ 		return;

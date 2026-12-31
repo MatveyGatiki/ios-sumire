@@ -1,0 +1,12 @@
+[package]
+name = "sumboot"
+version = "0.1.0"
+edition = "2021"
+description = "Pack, inspect and unpack Sony Xperia Z5 (sumire) boot images (boot v0), without Android tooling"
+license = "MIT"
+
+[[bin]]
+name = "sumboot"
+path = "src/main.rs"
+
+[dependencies]

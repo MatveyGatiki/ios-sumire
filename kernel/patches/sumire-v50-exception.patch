@@ -1,0 +1,80 @@
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -610,6 +610,63 @@
+ #include <vm/vm_shared_region.h>
+ #include <kern/clock.h>
+ 
++/* CoreFoundation 16H81, __cf_except_bt. Accept only the list of return
++ * addresses. Do not forward user strings or pointers outside shared text. */
++static unsigned
++s50_parse_cf(const char *buf, unsigned size, uint32_t slide, uint64_t pcs[32])
++{
++    if (!size || buf[0]!='(') return 0;
++    unsigned i=1,n=0;
++    while (i<size && n<32) {
++        if (size-i<4 || buf[i]!='0' || buf[i+1]!='x') return 0;
++        i+=2;
++        unsigned digits=0;
++        uint64_t pc=0;
++        while (i<size && buf[i]!=' ' && buf[i]!=')') {
++            unsigned ch=(unsigned char)buf[i++];
++            if (++digits>16) return 0;
++            if (ch>='0' && ch<='9') ch-='0';
++            else if (ch>='a' && ch<='f') ch=ch-'a'+10;
++            else if (ch>='A' && ch<='F') ch=ch-'A'+10;
++            else return 0;
++            pc=pc*16+ch;
++        }
++        if (!digits || i>=size || (pc&3)) return 0;
++        uint64_t addr=pc-slide;
++        if (addr>=0x180000000ULL && addr<0x1aeffc000ULL)
++            pcs[n++]=pc;
++        if (buf[i++]==')') return n;
++    }
++    return n==32 ? n : 0;
++}
++
++static void
++s50_prefthrow(vm_map_t map, uint32_t slide, uint64_t tick)
++{
++    static const unsigned char id16H81[16]={
++        0x52,0x39,0x54,0x38,0xe2,0xc6,0x36,0x04,
++        0x93,0x9d,0x3c,0x76,0x34,0xd1,0x6f,0xbd
++    };
++    unsigned char uuid[16];
++    uint64_t pcs[32];
++    char raw[704];
++    unsigned code=1,n=0;
++    if (vm_map_read_user(map,0x180000058ULL+slide,uuid,sizeof(uuid))==KERN_SUCCESS &&
++        !memcmp(uuid,id16H81,sizeof(uuid))) {
++        code=2;
++        if (vm_map_read_user(map,0x1b8437b58ULL+slide,raw,sizeof(raw))==KERN_SUCCESS) {
++            n=s50_parse_cf(raw,sizeof(raw),slide,pcs);
++            code=n ? 0 : 3;
++        }
++    }
++    char line[480];
++    int k=snprintf(line,sizeof(line),
++        "Sumire prefthrow tick=%llu slide=%x code=%u n=%u bt:",tick,slide,code,n);
++    for (unsigned i=0;i<n && k>0 && (unsigned)k+18<sizeof(line);i++)
++        k+=snprintf(line+k,sizeof(line)-k," %llx",pcs[i]);
++    printf("%s\n",line);
++}
++
+ /* SIGABRT from Preferences. The current thread is not necessarily t0.
+  * Bound the walk and emit only return addresses, never exception text. */
+ void sumire_preferences_abort(void);
+@@ -628,10 +685,12 @@
+     uint32_t slide=region ? vm_shared_region_get_slide(region) : 0;
+     if (region) vm_shared_region_deallocate(region);
+     vm_map_t map=get_task_map(task);
++    uint64_t tick=mach_absolute_time();
++    s50_prefthrow(map,slide,tick);
+     char line[512];
+     int n=snprintf(line,sizeof(line),
+         "Sumire prefabort tick=%llu slide=%x pc=%llx lr=%llx bt:",
+-        mach_absolute_time(),slide,pc,lr);
++        tick,slide,pc,lr);
+     uint64_t start=mach_absolute_time();
+     for (unsigned i=0;i<32 && fp && !(fp&7) && fp>=sp && fp-sp<=1048576ULL;i++) {
+         uint64_t frame[2];

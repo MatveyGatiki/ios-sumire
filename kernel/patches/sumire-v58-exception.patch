@@ -1,0 +1,36 @@
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -664,6 +664,7 @@
+     if (n>16) n=16;
+     char line[252];
+     int k=snprintf(line,sizeof(line),
++        kind==4 ? "Sumire mediathrow tick=%llu slide=%x code=%u n=%u bt:" :
+         kind==3 ? "Sumire assetthrow tick=%llu slide=%x code=%u n=%u bt:" :
+         kind==2 ? "Sumire photothrow tick=%llu slide=%x code=%u n=%u bt:" :
+         kind==1 ? "Sumire sbthrow tick=%llu slide=%x code=%u n=%u bt:" :
+@@ -673,14 +674,14 @@
+     printf("%s\n",line);
+ }
+ 
+-/* SIGABRT from Preferences, SpringBoard, Photos or assetsd. The current thread is not necessarily t0.
++/* SIGABRT from Preferences, SpringBoard, Photos, assetsd or mediaserverd. The current thread is not necessarily t0.
+  * Bound the walk and emit only return addresses, never exception text. */
+ void sumire_ui_abort(unsigned kind);
+ void
+ sumire_ui_abort(unsigned kind)
+ {
+-    static unsigned reports[4];
+-    if (kind>=4 || __atomic_fetch_add(&reports[kind],1u,__ATOMIC_RELAXED)>=4) return;
++    static unsigned reports[5];
++    if (kind>=sizeof(reports)/sizeof(reports[0]) || __atomic_fetch_add(&reports[kind],1u,__ATOMIC_RELAXED)>=4) return;
+     thread_t th=current_thread();
+     arm_saved_state_t *state=find_user_regs(th);
+     if (!state || !is_saved_state64(state)) return;
+@@ -695,6 +696,7 @@
+     s50_prefthrow(map,slide,tick,kind);
+     char line[252];
+     int n=snprintf(line,sizeof(line),
++        kind==4 ? "Sumire mediaabort tick=%llu slide=%x pc=%llx lr=%llx bt:" :
+         kind==3 ? "Sumire assetabort tick=%llu slide=%x pc=%llx lr=%llx bt:" :
+         kind==2 ? "Sumire photoabort tick=%llu slide=%x pc=%llx lr=%llx bt:" :
+         kind==1 ? "Sumire sbabort tick=%llu slide=%x pc=%llx lr=%llx bt:" :

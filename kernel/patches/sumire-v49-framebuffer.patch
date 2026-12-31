@@ -1,0 +1,86 @@
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -824,7 +824,7 @@
+     PE_parse_boot_argn("sumire_stack", &stackMode, sizeof(stackMode));
+     fLab = (stackMode == 4);
+     if (fLab) s45_mmcc=mmcc;
+-    if (fLab) IOLog("Sumire v48: display lab, A filter=0 samples=1 pace=V read=W tx=F use=I check=X panel=E sync=1\n");
++    if (fLab) IOLog("Sumire v49: display lab, A filter=0 samples=1 pace=V read=W tx=F use=I check=X panel=E sync=1\n");
+ 	fVsync->setTimeoutUS(OP2_FB_VSYNC_US);
+ 
+ 	IOLog("OP2 FB: fPixels=0x%lx fPhys=0x%llx %ux%u stride=%u\n",
+@@ -2813,8 +2813,50 @@
+     return __atomic_load_n(&s48_click,__ATOMIC_ACQUIRE);
+ }
+ 
+-extern "C" void sumire_fb_note_input(unsigned key, bool down, uint64_t stamp);
+-void sumire_fb_note_input(unsigned key, bool down, uint64_t stamp)
++/* v49. Process only posted touch records, under fLock. A reader gets a
++ * recent finished upward stroke, never the path, position or an input API. */
++static uint64_t s49_swipe;
++static struct {
++    uint64_t first;
++    unsigned x,y,dx,dy,steps;
++} s49_pan;
++static void
++s49_motion(bool down,bool wasDown,unsigned x,unsigned y,uint64_t t,bool ready)
++{
++    if (!ready || (down && !wasDown)) {
++        __atomic_store_n(&s49_swipe,0ULL,__ATOMIC_RELEASE);
++        s49_pan={};
++        if (ready && t && y>=64224u && y<=65535u && x<=65535u) {
++            s49_pan.first=t;
++            s49_pan.x=x;
++            s49_pan.y=y;
++        }
++        return;
++    }
++    if (!s49_pan.first) return;
++    if (!wasDown || t<s49_pan.first || t-s49_pan.first>800*19200ULL ||
++        x>65535u || y>65535u) {
++        s49_pan={};
++        return;
++    }
++    unsigned dx=x>s49_pan.x ? x-s49_pan.x : s49_pan.x-x;
++    unsigned dy=y<s49_pan.y ? s49_pan.y-y : 0;
++    if (dx>s49_pan.dx) s49_pan.dx=dx;
++    if (dy>s49_pan.dy) s49_pan.dy=dy;
++    if (down) { ++s49_pan.steps; return; }
++    bool ok=s49_pan.steps>=2 && t-s49_pan.first>=50*19200ULL &&
++        dy>=7864u && dy>=s49_pan.dx && s49_pan.dy-dy<3277u;
++    if (ok) __atomic_store_n(&s49_swipe,t,__ATOMIC_RELEASE);
++    s49_pan={};
++}
++extern "C" uint64_t sumire_bottom_stroke(void);
++uint64_t sumire_bottom_stroke(void)
++{
++    return __atomic_load_n(&s49_swipe,__ATOMIC_ACQUIRE);
++}
++
++extern "C" void sumire_fb_note_input(unsigned key, bool down, uint64_t stamp, unsigned x, unsigned y);
++void sumire_fb_note_input(unsigned key, bool down, uint64_t stamp, unsigned x, unsigned y)
+ {
+     AppleCLCD *fb = op2_fb_instance;
+     if (!fb || !fb->fLock) return;
+@@ -2829,6 +2871,9 @@
+         }
+         ++fb->fGestureEvents;
+     }
++    if (fb->fLab)
++        s49_motion(down,fb->fFingerDown,x,y,stamp,
++            !key && !fb->fPowerOff && !fb->fWakeAt && !fb->fNeedBlank && stamp>=fb->fLightAt);
+     if (key && fb->fLab)
+         s48_edge(key,down,stamp,!fb->fPowerOff && !fb->fWakeAt && !fb->fNeedBlank);
+     bool edge = key || down != fb->fFingerDown;
+@@ -4606,7 +4651,10 @@
+             bool change = off != fFB->fPowerOff;
+             if (change) {
+                 fFB->fPowerOff = off;
+-                if (fFB->fLab) s48_edge(0,false,tick,false);
++                if (fFB->fLab) {
++                    s48_edge(0,false,tick,false);
++                    s49_motion(false,false,0,0,tick,false);
++                }
+                 if (fFB->fLab) s45_invalidate();
+                 fFB->fFadeStep = 0;
+                 if (off) {

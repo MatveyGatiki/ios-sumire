@@ -1,0 +1,131 @@
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -598,6 +598,84 @@
+  * Keep the exact 611-byte fixture check. A second, strictly validated
+  * profile also requires its original ID. No mount-time absolute lookup. */
+ extern bool sumire_volatile_profiles(dev_t, const uint8_t **, const uint8_t **);
++/* v68. Ранний запуск lsd на проверенной временной копии /private/var.
++ * Только каталог программ 16H81. Не подменяем решения служб доступа.
++ * При несовпадении исходной разметки или наличии копии оставляем всё как есть. */
++static void
++s68_catalog(mount_t mp, vnode_t device)
++{
++    static const char file[]="com.apple.LaunchServices-231-v2.csstore";
++    static const char saved[]=".sumire-v68-previous.csstore.saved";
++    const uint8_t *stock=NULL,*audio=NULL;
++    if (!device || !sumire_volatile_profiles(vnode_specrdev(device),&stock,&audio) ||
++        !stock || !audio || (vfs_flags(mp) & (MNT_RDONLY | MNT_IGNORE_OWNERSHIP)) ||
++        strcmp(mp->mnt_vfsstat.f_fstypename,"hfs") ||
++        strcmp(mp->mnt_vfsstat.f_mntonname,"/private/var")) return;
++    vfs_context_t ctx=vfs_context_kernel();
++    vnode_t dir=NULL,source=NULL,target=NULL;
++    struct vnode_attr va;
++    struct nameidata *names=NULL;
++    unsigned step=1,looked=0;
++    int err=VFS_VGET(mp,19901,&dir,ctx);
++    if (err) goto out;
++    step=2;
++    if (!dir || vnode_mount(dir)!=mp || !vnode_isdir(dir)) { err=ENOTDIR; goto out; }
++    bzero(&va,sizeof va);
++    VATTR_INIT(&va);
++    VATTR_WANTED(&va,va_fileid);
++    VATTR_WANTED(&va,va_parentid);
++    err=vnode_getattr(dir,&va,ctx);
++    if (err) goto out;
++    if (!VATTR_ALL_SUPPORTED(&va) || va.va_fileid!=19901 || va.va_parentid!=19900) {
++        err=EINVAL; goto out;
++    }
++    names=kalloc(2*sizeof(*names));
++    if (!names) { err=ENOMEM; goto out; }
++    bzero(names,2*sizeof(*names));
++    step=3;
++    NDINIT(&names[0],DELETE,OP_UNLINK,USEDVP | NOFOLLOW | NOCROSSMOUNT | NOCACHE,
++        UIO_SYSSPACE,CAST_USER_ADDR_T(file),ctx);
++    names[0].ni_dvp=dir;
++    err=namei(&names[0]);
++    if (err) goto out;
++    looked=1;
++    source=names[0].ni_vp;
++    step=4;
++    if (!source || vnode_mount(source)!=mp || !vnode_isreg(source)) { err=EINVAL; goto out; }
++    bzero(&va,sizeof va);
++    VATTR_INIT(&va);
++    VATTR_WANTED(&va,va_parentid);
++    VATTR_WANTED(&va,va_uid);
++    VATTR_WANTED(&va,va_mode);
++    VATTR_WANTED(&va,va_nlink);
++    VATTR_WANTED(&va,va_data_size);
++    err=vnode_getattr(source,&va,ctx);
++    if (err) goto out;
++    if (!VATTR_ALL_SUPPORTED(&va) || va.va_parentid!=19901 || va.va_uid!=501 ||
++        va.va_nlink!=1 || (va.va_mode & 07113) ||
++        !va.va_data_size || va.va_data_size>32u*1024u*1024u) { err=EINVAL; goto out; }
++    step=5;
++    NDINIT(&names[1],RENAME,OP_RENAME,USEDVP | NOFOLLOW | NOCROSSMOUNT | NOCACHE,
++        UIO_SYSSPACE,CAST_USER_ADDR_T(saved),ctx);
++    names[1].ni_dvp=dir;
++    err=namei(&names[1]);
++    if (err) goto out;
++    looked=2;
++    target=names[1].ni_vp;
++    if (target) { err=EEXIST; goto out; }
++    step=6;
++    err=vn_rename(dir,&source,&names[0].ni_cnd,NULL,dir,&target,&names[1].ni_cnd,NULL,
++        VFS_RENAME_EXCL,ctx);
++    if (!err) step=7;
++out:
++    while (looked) { --looked; nameidone(&names[looked]); }
++    if (target) vnode_put(target);
++    if (source) vnode_put(source);
++    if (dir) vnode_put(dir);
++    if (names) kfree(names,2*sizeof(*names));
++    printf("Sumire catalog step=%u err=%d saved=%u\n",step,err,(unsigned)(step==7));
++}
++
+ static int
+ sumire_profile_lookup(mount_t mp, vfs_context_t ctx, vnode_t *found, unsigned *step)
+ {
+@@ -940,6 +1018,7 @@
+     if (vp) vnode_put(vp);
+     printf("Sumire audio: volatile profile stage=%u error=%d residual=%d verified=%d\n",
+         stage, error, residual, stage == 6);
++    if (stage==6 && !error && !residual) s68_catalog(mp,device);
+ }
+ 
+ static void
+@@ -4092,10 +4171,11 @@
+ s67_open_process(const char *name)
+ {
+     static const char *const names[]={"lsd","installd","Calculator","Contacts","Stocks",
+-        "MobileSlideShow","assetsd","tccd","medialibraryd","itunescloudd"};
++        "MobileSlideShow","assetsd","tccd","medialibraryd","itunescloudd",
++        "MobileCal","Reminders","VoiceMemos","FaceTime","Tips","MobileStore","AppleTV","Fitness"};
+     for (unsigned i=0;i<sizeof(names)/sizeof(names[0]);++i)
+         if (*name==*names[i] && !strcmp(name,names[i])) return i;
+-    return 10;
++    return 18;
+ }
+ 
+ #endif
+@@ -4135,8 +4215,8 @@
+ #if defined(ARM64_BOARD_SUMIRE)
+ 	extern bool sumire_audio_lab_enabled(void);
+ 	unsigned s67_actor=s67_open_process(p->p_comm), s67_kind=0;
+-	if (s67_actor<10 && UIO_SEG_IS_USER_SPACE(ndp->ni_segflg) && sumire_audio_lab_enabled()) {
+-		static unsigned alive[10], inspected[10];
++	if (s67_actor<18 && UIO_SEG_IS_USER_SPACE(ndp->ni_segflg) && sumire_audio_lab_enabled()) {
++		static unsigned alive[18], inspected[18];
+ 		if (!__atomic_exchange_n(&alive[s67_actor],1u,__ATOMIC_RELAXED))
+ 			printf("Sumire stock active=%u\n",s67_actor);
+ 		if (__atomic_load_n(&inspected[s67_actor],__ATOMIC_RELAXED)<8192 &&
+@@ -4150,8 +4230,8 @@
+ #endif
+ 	error = vn_open_auth(ndp, &flags, vap);
+ #if defined(ARM64_BOARD_SUMIRE)
+-	if (s67_kind && s67_kind<=12 && s67_actor<10) {
+-		static unsigned seen[10][12][2][2];
++	if (s67_kind && s67_kind<=12 && s67_actor<18) {
++		static unsigned seen[18][12][2][2];
+ 		unsigned wr=!!(oflags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC));
+ 		if (__atomic_fetch_add(&seen[s67_actor][s67_kind-1][wr][!!error],1u,__ATOMIC_RELAXED)<3)
+ 			printf("Sumire stock file actor=%u item=%u write=%u err=%d\n",

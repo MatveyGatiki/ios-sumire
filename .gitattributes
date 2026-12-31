@@ -1,0 +1,10 @@
+# Контрольные суммы относятся к исходным байтам снимков XNU, включая CRLF.
+kernel/snapshots/*.before-v* -text
+kernel/patches/sumire-v*.patch text eol=lf
+kernel/patches/sumire-pcm-bridge.patch text eol=lf
+kernel/sumire-v71-series.json text eol=lf
+image/patches/*.patch text eol=lf
+userland/** text eol=lf
+tools/python/*.py text eol=lf
+tools/host-tests/sumire-* text eol=lf
+*.sh text eol=lf

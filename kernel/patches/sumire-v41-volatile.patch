@@ -1,0 +1,434 @@
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -1149,6 +1149,12 @@
+ 
+ static int sdhc_write_single_block(uint32_t lba, const uint8_t *buf)
+ {
++#if defined(ARM64_BOARD_SUMIRE)
++    /* This kernel is a dedicated, non-persistent trial. No CMD24. */
++    (void)lba;
++    (void)buf;
++    return -1;
++#else
+ 	uint64_t start = ml_get_timebase();
+ 	uint64_t ticks = 500000ULL * 192ULL / 10ULL;
+ 
+@@ -1232,6 +1238,7 @@
+ 	}
+ 	sdhc_wr32(SDHCI_INT_STATUS, 0xFFFFFFFF);
+ 	return 0;
++#endif
+ }
+ 
+ static int op2_emmc_find_partition(const char *want)
+@@ -1644,6 +1651,242 @@
+ }
+ #endif
+ 
++#if defined(ARM64_BOARD_SUMIRE)
++/* Dedicated, disposable benchmark. Only minor 1 uses a volatile sector
++ * store. The card stays read-only even on ENOSPC or an invalid payload.
++ * Requests arrive with op2_emmc_lock held. Slots are allocated per 4 KiB,
++ * each bit records exactly one complete 512-byte sector. */
++#define SUMIRE_RC_PAGE 4096u
++#define SUMIRE_RC_PAGES (SUMIRE_VAR_MAX_BYTES / SUMIRE_RC_PAGE)
++#define SUMIRE_RC_SLOTS (96u * 256u)
++static uint16_t *sumire_rc_index;
++static uint8_t *sumire_rc_valid;
++static uint8_t *sumire_rc_pages;
++static unsigned sumire_rc_used, sumire_rc_hwm;
++static uint64_t sumire_rc_bytes, sumire_rc_reads;
++static int sumire_rc_mode;
++
++static uint8_t *
++sumire_rc_lookup(uint64_t offset)
++{
++    unsigned page = (unsigned)(offset / SUMIRE_RC_PAGE);
++    unsigned bit = (unsigned)(offset % SUMIRE_RC_PAGE) / EMMC_SECTOR_SIZE;
++    if (!(sumire_rc_valid[page] & (1u << bit))) return NULL;
++    return sumire_rc_pages + ((unsigned)sumire_rc_index[page] - 1u) * SUMIRE_RC_PAGE +
++        (offset % SUMIRE_RC_PAGE);
++}
++
++/* Check capacity and obtain the tail sector before modifying any slot.
++ * The public block API starts at a sector boundary, but the length need
++ * not be a multiple of 512. No request is passed to a disk write path. */
++static int
++sumire_rc_store(uint64_t offset, uint32_t bytes, const uint8_t *input, uint64_t startblock)
++{
++    if (!sumire_rc_pages || !input || !bytes || (offset & (EMMC_SECTOR_SIZE - 1u)) ||
++        offset >= SUMIRE_VAR_MAX_BYTES || bytes > SUMIRE_VAR_MAX_BYTES - offset)
++        return EINVAL;
++    unsigned needed = 0;
++    unsigned last = (unsigned)((offset + bytes - 1) / SUMIRE_RC_PAGE);
++    for (unsigned p = (unsigned)(offset / SUMIRE_RC_PAGE); p <= last; p++)
++        if (!sumire_rc_index[p]) ++needed;
++    if (needed > SUMIRE_RC_SLOTS - sumire_rc_used) {
++        printf("Sumire volatile: full, refusing write\n");
++        return ENOSPC;
++    }
++    uint64_t tail = offset + (bytes & ~(uint64_t)(EMMC_SECTOR_SIZE - 1u));
++    if (bytes % EMMC_SECTOR_SIZE && !sumire_rc_lookup(tail)) {
++        uint64_t lba = startblock + tail / EMMC_SECTOR_SIZE;
++        if (lba > UINT32_MAX || op2_emmc_read_retry((uint32_t)lba, op2_sector_buf))
++            return EIO;
++    }
++    uint32_t pos = 0;
++    while (pos < bytes) {
++        uint64_t at = offset + pos;
++        unsigned page = (unsigned)(at / SUMIRE_RC_PAGE);
++        unsigned bit = (unsigned)(at % SUMIRE_RC_PAGE) / EMMC_SECTOR_SIZE;
++        if (!sumire_rc_index[page])
++            sumire_rc_index[page] = (uint16_t)++sumire_rc_used;
++        uint8_t *to = sumire_rc_pages + ((unsigned)sumire_rc_index[page] - 1u) * SUMIRE_RC_PAGE +
++            (at % SUMIRE_RC_PAGE);
++        uint32_t step = MIN(EMMC_SECTOR_SIZE, bytes - pos);
++        if (step < EMMC_SECTOR_SIZE && !(sumire_rc_valid[page] & (1u << bit)))
++            memcpy(to, op2_sector_buf, EMMC_SECTOR_SIZE);
++        memcpy(to, input + pos, step);
++        sumire_rc_valid[page] |= (uint8_t)(1u << bit);
++        pos += step;
++    }
++    sumire_rc_bytes += bytes;
++    if (!sumire_rc_hwm || sumire_rc_used >= sumire_rc_hwm) {
++        sumire_rc_hwm = ((sumire_rc_used >> 10) + 1) << 10;
++        printf("Sumire volatile: used_kib=%u written_kib=%llu read_kib=%llu physical_writes=0\n",
++            sumire_rc_used*4, sumire_rc_bytes >> 10, sumire_rc_reads >> 10);
++    }
++    return 0;
++}
++
++static bool
++sumire_rc_fetch(uint64_t offset, uint32_t bytes, uint8_t *output, bool only_if_full)
++{
++    if (!sumire_rc_pages || !output || !bytes || (offset & (EMMC_SECTOR_SIZE - 1u)) ||
++        offset >= SUMIRE_VAR_MAX_BYTES || bytes > SUMIRE_VAR_MAX_BYTES - offset)
++        return false;
++    if (only_if_full)
++        for (uint64_t p = 0; p < bytes; p += EMMC_SECTOR_SIZE)
++            if (!sumire_rc_lookup(offset + p)) return false;
++    uint32_t pos = 0;
++    while (pos < bytes) {
++        const uint8_t *p = sumire_rc_lookup(offset + pos);
++        uint32_t step = MIN(EMMC_SECTOR_SIZE, bytes - pos);
++        if (p) {
++            memcpy(output + pos, p, step);
++            sumire_rc_reads += step;
++        }
++        pos += step;
++    }
++    return true;
++}
++
++/* Fixed audio fixture for the read-only v27 root and a disposable /var.
++ * All clone blocks and the launchd profiles are bound to one host-side
++ * digest. No HFS block or file supplied at run time can be persisted. */
++#include <libkern/crypto/sha2.h>
++#define SUMIRE_AUDIO_COUNT 293u
++#define SUMIRE_AUDIO_BYTES 1211921u
++#define SUMIRE_AUDIO_OLD 611u
++#define SUMIRE_AUDIO_NEW 614u
++#define SUMIRE_AUDIO_ENTRY 4132u
++#define SUMIRE_AUDIO_START (20u + SUMIRE_AUDIO_OLD + SUMIRE_AUDIO_NEW)
++static const uint8_t sumire_audio_sha[32] = { 0x5e, 0x69, 0x07, 0x9a, 0x9c, 0x41, 0x11, 0x85, 0x74, 0xfd, 0x12, 0x1a, 0x07, 0xeb, 0x16, 0xba, 0xc9, 0x78, 0x80, 0x6e, 0xc7, 0x7e, 0x81, 0xbb, 0xd7, 0x41, 0xcf, 0x30, 0x54, 0x72, 0x70, 0x51 };
++static uint8_t *sumire_audio_data;
++static unsigned sumire_audio_seen;
++static uint8_t sumire_audio_test[4096] __attribute__((aligned(64)));
++
++static bool
++sumire_audio_matches(const void *src, size_t n, const uint8_t *wanted)
++{
++    uint8_t digest[32];
++    SHA256_CTX hash;
++    SHA256_Init(&hash);
++    SHA256_Update(&hash, src, n);
++    SHA256_Final(digest, &hash);
++    return memcmp(wanted, digest, sizeof(digest)) == 0;
++}
++
++static uint32_t
++sumire_audio_u32(const uint8_t *src)
++{
++    uint32_t n;
++    memcpy(&n, src, sizeof(n));
++    return n;
++}
++
++static int
++sumire_audio_prepare(const uint8_t *data, unsigned int bytes)
++{
++    if (!data || bytes != SUMIRE_AUDIO_BYTES ||
++        bytes != SUMIRE_AUDIO_START + SUMIRE_AUDIO_COUNT * SUMIRE_AUDIO_ENTRY ||
++        !sumire_audio_matches(data, bytes, sumire_audio_sha) ||
++        memcmp(data, "SMAUD041", 8) || sumire_audio_u32(data + 8) != SUMIRE_AUDIO_COUNT ||
++        sumire_audio_u32(data + 12) != SUMIRE_AUDIO_OLD || sumire_audio_u32(data + 16) != SUMIRE_AUDIO_NEW)
++        return EINVAL;
++    uint32_t previous = 0;
++    for (unsigned i = 0; i < SUMIRE_AUDIO_COUNT; i++) {
++        const uint8_t *entry = data + SUMIRE_AUDIO_START + i * SUMIRE_AUDIO_ENTRY;
++        uint32_t block = sumire_audio_u32(entry);
++        uint64_t from = (uint64_t)block * 4096;
++        if ((i && block <= previous) || block >= 1572864u ||
++            (from < SUMIRE_METAL_OFF + SUMIRE_METAL_SIZE && from + 4096 > SUMIRE_METAL_OFF))
++            return EINVAL;
++        previous = block;
++        uint64_t lba = op2_emmc.first_block + (uint64_t)block * 8u;
++        if (lba > UINT32_MAX - 7u ||
++            sdhc_read_multi_block((uint32_t)lba, sumire_audio_test, 8) ||
++            !sumire_audio_matches(sumire_audio_test, 4096, entry + 4)) {
++            printf("Sumire audio: root base mismatch index=%u, no audio trial\n", i);
++            return EIO;
++        }
++    }
++    return 0;
++}
++
++static void
++sumire_audio_read(uint64_t offset, uint32_t bytes, uint8_t *out)
++{
++    if (!sumire_audio_data || !bytes || offset >= 6442450944ULL) return;
++    uint64_t end = offset + bytes;
++    unsigned lo = 0, hi = SUMIRE_AUDIO_COUNT;
++    const uint8_t *records = sumire_audio_data + SUMIRE_AUDIO_START;
++    while (lo < hi) {
++        unsigned mid = (lo + hi) / 2;
++        if (sumire_audio_u32(records + mid * SUMIRE_AUDIO_ENTRY) < offset / 4096)
++            lo = mid + 1;
++        else
++            hi = mid;
++    }
++    for (; lo < SUMIRE_AUDIO_COUNT; lo++) {
++        const uint8_t *entry = records + lo * SUMIRE_AUDIO_ENTRY;
++        uint64_t start = (uint64_t)sumire_audio_u32(entry) * 4096;
++        if (start >= end) break;
++        uint64_t first = start > offset ? start : offset;
++        uint64_t last = end < start + 4096 ? end : start + 4096;
++        memcpy(out + (first - offset), entry + 36 + (first - start), last - first);
++        if (!sumire_audio_seen++) printf("Sumire audio: first RAM root read\n");
++    }
++}
++
++/* Expose only the two known launchd profiles to the mount callback. */
++bool sumire_volatile_profiles(dev_t device, const uint8_t **base, const uint8_t **trial);
++bool
++sumire_volatile_profiles(dev_t device, const uint8_t **base, const uint8_t **trial)
++{
++    if (sumire_rc_mode != 3 || !sumire_rc_pages || !sumire_audio_data ||
++        !sumire_var_ready || device != makedev(op2_emmc.bmajor, 1)) return false;
++    *base = sumire_audio_data + 20;
++    *trial = *base + SUMIRE_AUDIO_OLD;
++    return true;
++}
++
++static int
++sumire_rc_init(void)
++{
++    int lab = 0;
++    PE_parse_boot_argn("sumire_stack", &lab, sizeof(lab));
++    if (sumire_rc_mode < 2) return 0;
++    if (lab != 4 || sumire_rc_mode > 3 || !sumire_var_ready || op2_emmc_writable ||
++        !op2_emmc_lock || sumire_var_blocks != SUMIRE_VAR_MAX_BYTES / EMMC_SECTOR_SIZE ||
++        op2_emmc.nblocks != SUMIRE_VAR_START_BLOCK) return EINVAL;
++    DTEntry node = NULL;
++    unsigned int length = 0;
++    void *bundle = NULL;
++    if (sumire_rc_mode == 3 && (!sumire_metal_active ||
++        DTLookupEntry(NULL, "/chosen", &node) != kSuccess ||
++        DTGetProperty(node, "sumire-audio-lab", &bundle, &length) != kSuccess ||
++        sumire_audio_prepare(bundle, length) != 0)) {
++        printf("Sumire audio: probe failed, volatile storage only\n");
++        sumire_rc_mode = 2;
++        length = 0;
++    }
++    vm_size_t maps = SUMIRE_RC_PAGES * (sizeof(uint16_t) + sizeof(uint8_t));
++    vm_size_t pool = SUMIRE_RC_SLOTS * SUMIRE_RC_PAGE;
++    vm_offset_t base = 0;
++    if (kmem_alloc_flags(kernel_map, &base, round_page(maps + pool + length),
++        VM_KERN_MEMORY_BSD, KMA_NOPAGEWAIT | KMA_ZERO) != KERN_SUCCESS) {
++        printf("Sumire volatile: allocation failed, refusing mount\n");
++        return ENOMEM;
++    }
++    sumire_rc_index = (uint16_t *)base;
++    sumire_rc_valid = (uint8_t *)(sumire_rc_index + SUMIRE_RC_PAGES);
++    sumire_rc_pages = (uint8_t *)base + maps;
++    if (sumire_rc_mode == 3) {
++        memcpy(sumire_rc_pages + pool, bundle, length);
++        sumire_audio_data = sumire_rc_pages + pool;
++        printf("Sumire audio: validated %u root blocks in RAM\n", SUMIRE_AUDIO_COUNT);
++    }
++    printf("Sumire volatile: mode=%d var_ram_mib=%u persistent=0\n", sumire_rc_mode, SUMIRE_RC_SLOTS / 256);
++    return 0;
++}
++#endif
++
+ static void op2_emmc_strategy(buf_t bp)
+ {
+ 	int error = 0;
+@@ -1708,6 +1951,23 @@
+     uint64_t locked = ml_get_timebase();
+     if (sumire_var_order && root)
+         __atomic_fetch_sub(&sumire_root_waiters, 1, __ATOMIC_RELAXED);
++#endif
++#if defined(ARM64_BOARD_SUMIRE)
++    if (sumire_rc_mode >= 2) {
++        if (!sumire_rc_pages) {
++            error = EIO;
++            goto sumire_rc_finish;
++        }
++        if (!read) {
++            error = minor(dev) == 1 ? sumire_rc_store(off, count, (const uint8_t *)vaddr, first_block) : EROFS;
++            if (!error) buf_setresid(bp, 0);
++            goto sumire_rc_finish;
++        }
++        if (minor(dev) == 1 && sumire_rc_fetch(off, count, (uint8_t *)vaddr, true)) {
++            buf_setresid(bp, 0);
++            goto sumire_rc_finish;
++        }
++    }
+ #endif
+     for (uint32_t done_bytes = 0; done_bytes < count; done_bytes += EMMC_SECTOR_SIZE) {
+ 		uint64_t lba = first_block + ((off + done_bytes) / EMMC_SECTOR_SIZE);
+@@ -1857,8 +2117,16 @@
+ #endif
+     }
+ #if defined(ARM64_BOARD_SUMIRE)
+-    if (!error && minor(dev) == 0 && !op2_emmc_writable && (buf_flags(bp) & B_READ))
++    if (!error && root) {
+         sumire_metal_read(off, count, vaddr);
++        sumire_audio_read(off, count, (uint8_t *)vaddr);
++    }
++    if (!error && read && minor(dev) == 1 && sumire_rc_mode >= 2 &&
++        !sumire_rc_fetch(off, count, (uint8_t *)vaddr, false)) {
++        error = EIO;
++        buf_setresid(bp, count);
++    }
++sumire_rc_finish:
+     sumire_record_io(queued, locked, read, count, error, root, lent);
+ #endif
+     if (op2_emmc_lock) lck_mtx_unlock(op2_emmc_lock);
+@@ -1899,7 +2167,8 @@
+ 			return ENXIO;
+         if (sumire_var_order) lck_mtx_lock(sumire_var_order);
+         lck_mtx_lock(op2_emmc_lock);
+-        int error = op2_emmc_flush_cache();
++        /* A volatile sync orders memory only. Never issue a cache command. */
++        int error = sumire_rc_mode >= 2 ? 0 : op2_emmc_flush_cache();
+         lck_mtx_unlock(op2_emmc_lock);
+         if (sumire_var_order) lck_mtx_unlock(sumire_var_order);
+ 		return error;
+@@ -2027,7 +2296,7 @@
+ 	sumire_var_blocks = volume_bytes / EMMC_SECTOR_SIZE;
+ 	sumire_var_ready = true;
+ 	op2_emmc.nblocks = SUMIRE_VAR_START_BLOCK;
+-	printf("Sumire var: /dev/disk0s2 read-write at userdata + 8 GiB (%llu MiB)\n", (unsigned long long)(volume_bytes >> 20));
++	printf("Sumire var: /dev/disk0s2 volatile view at userdata + 8 GiB (%llu MiB)\n", (unsigned long long)(volume_bytes >> 20));
+ }
+ #endif
+ 
+@@ -2143,7 +2412,16 @@
+ #else
+ 	int rw = 1;
+ #endif
+-	PE_parse_boot_argn("emmcrw", &rw, sizeof(rw));
++    PE_parse_boot_argn("emmcrw", &rw, sizeof(rw));
++#if defined(ARM64_BOARD_SUMIRE)
++    int rootrw = 0;
++    PE_parse_boot_argn("rootrw", &rootrw, sizeof(rootrw));
++    PE_parse_boot_argn("sumire_var", &sumire_rc_mode, sizeof(sumire_rc_mode));
++    if ((sumire_rc_mode != 2 && sumire_rc_mode != 3) || rw || rootrw || strcmp(want, "userdata")) {
++        printf("Sumire volatile: incompatible arguments, refusing mount\n");
++        return EROFS;
++    }
++#endif
+ 	if (rw != 0) {
+ 		op2_emmc_writable = 1;
+ 		printf("OP2 eMMC: write support ENABLED for partition \"%s\"\n", want);
+@@ -2182,6 +2460,7 @@
+             {
+                 sumire_metal_check(want);
+                 sumire_emmc_probe_var(want);
++                error = sumire_rc_init();
+             }
+ 		}
+ #endif
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -592,6 +592,70 @@
+  *  ctx		caller's context
+  */
+ #if defined(ARM64_BOARD_SUMIRE)
++/* Read the known launchd test profile via the mounted HFS filesystem,
++ * after journal replay. Only the RAM disk path in op2_emmc.c can supply
++ * a profile. Never touch a different vnode, profile or writable volume. */
++extern bool sumire_volatile_profiles(dev_t, const uint8_t **, const uint8_t **);
++static void
++sumire_audio_profile(mount_t mp, vnode_t device)
++{
++    const uint8_t *stock = NULL, *audio = NULL;
++    if (!device || !sumire_volatile_profiles(vnode_specrdev(device), &stock, &audio) ||
++        (vfs_flags(mp) & (MNT_RDONLY | MNT_IGNORE_OWNERSHIP)) ||
++        strcmp(mp->mnt_vfsstat.f_fstypename, "hfs") != 0 ||
++        strcmp(mp->mnt_vfsstat.f_mntonname, "/private/var") != 0) return;
++
++    vfs_context_t ctx = vfs_context_kernel();
++    vnode_t vp = NULL;
++    int error = VFS_VGET(mp, 18673, &vp, ctx);
++    int residual = 0;
++    unsigned stage = 1;
++    struct vnode_attr va;
++    uint8_t data[614];
++    if (error) goto done;
++    stage = 2;
++    VATTR_INIT(&va);
++    VATTR_WANTED(&va, va_parentid);
++    VATTR_WANTED(&va, va_uid);
++    VATTR_WANTED(&va, va_gid);
++    VATTR_WANTED(&va, va_nlink);
++    VATTR_WANTED(&va, va_mode);
++    VATTR_WANTED(&va, va_data_size);
++    error = vnode_getattr(vp, &va, ctx);
++    if (error) goto done;
++    if (vnode_mount(vp) != mp || !vnode_isreg(vp) || !VATTR_ALL_SUPPORTED(&va) ||
++        va.va_parentid != 33 || va.va_uid || va.va_gid || (va.va_mode & 07777) != 0644 ||
++        va.va_nlink != 1 || va.va_data_size != 611) {
++        error = EINVAL;
++        goto done;
++    }
++    stage = 3;
++    error = vn_rdwr(UIO_READ, vp, (caddr_t)data, 611, 0, UIO_SYSSPACE, 0,
++        vfs_context_ucred(ctx), &residual, current_proc());
++    if (error || residual || memcmp(data, stock, 611)) {
++        if (!error) error = EINVAL;
++        goto done;
++    }
++    stage = 4;
++    memcpy(data, audio, sizeof(data));
++    error = vn_rdwr(UIO_WRITE, vp, (caddr_t)data, sizeof(data), 0, UIO_SYSSPACE, IO_UNIT | IO_SYNC,
++        vfs_context_ucred(ctx), &residual, current_proc());
++    if (error || residual) goto done;
++    stage = 5;
++    bzero(data, sizeof(data));
++    error = vn_rdwr(UIO_READ, vp, (caddr_t)data, sizeof(data), 0, UIO_SYSSPACE, 0,
++        vfs_context_ucred(ctx), &residual, current_proc());
++    if (error || residual || memcmp(data, audio, sizeof(data))) {
++        if (!error) error = EIO;
++        goto done;
++    }
++    stage = 6;
++done:
++    if (vp) vnode_put(vp);
++    printf("Sumire audio: volatile profile stage=%u error=%d residual=%d verified=%d\n",
++        stage, error, residual, stage == 6);
++}
++
+ static void
+ sumire_var_repair_owners(mount_t mp, vnode_t device)
+ {
+@@ -1242,6 +1306,7 @@
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
+ 		sumire_var_repair_owners(mp, device_vnode);
++		sumire_audio_profile(mp, device_vnode);
+ #endif
+ 
+ 		/* Now that mount is setup, notify the listeners */

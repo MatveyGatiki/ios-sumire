@@ -1,0 +1,29 @@
+--- a/iokit/Kernel/arm/OP2Digitizer.cpp
++++ b/iokit/Kernel/arm/OP2Digitizer.cpp
+@@ -400,7 +400,7 @@
+ }
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
+-extern "C" void sumire_fb_note_input(unsigned key, bool down, uint64_t stamp);
++extern "C" void sumire_fb_note_input(unsigned key, bool down, uint64_t stamp, unsigned x, unsigned y);
+ #endif
+ extern "C" void
+ op2_digitizer_post(uint32_t touchDown, uint32_t x_fp16, uint32_t y_fp16, uint32_t z_raw)
+@@ -473,7 +473,7 @@
+ 
+     if (ok) {
+ #if defined(ARM64_BOARD_SUMIRE)
+-        if (quiet) sumire_fb_note_input(0, touchDown != 0, pkt.hdr.timestamp);
++        if (quiet) sumire_fb_note_input(0, touchDown != 0, pkt.hdr.timestamp, x_fp16, y_fp16);
+ #endif
+         if (!quiet) {
+ 			IOLog("OP2 Digitizer: posted %s at (%d%%, %d%%) [sender 0x%llx]\n",
+@@ -1205,7 +1205,7 @@
+ 
+ 	if (ok) {
+ #if defined(ARM64_BOARD_SUMIRE)
+-        sumire_fb_note_input(usage, down != 0, pkt.hdr.timestamp);
++        sumire_fb_note_input(usage, down != 0, pkt.hdr.timestamp, 0, 0);
+ #endif
+         IOLog("OP2 Buttons: posted key 0x%x %s [sender 0x%llx] kbd32\n",
+ 		    usage, down ? "DOWN" : "UP", fSenderID);

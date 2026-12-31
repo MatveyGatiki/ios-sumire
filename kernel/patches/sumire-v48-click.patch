@@ -1,0 +1,64 @@
+--- a/bsd/kern/kdebug.c
++++ b/bsd/kern/kdebug.c
+@@ -1677,6 +1677,41 @@
+ 	return kdebug_trace64(p, &uap64, retval);
+ }
+ 
++#if defined(ARM64_BOARD_SUMIRE)
++extern bool sumire_audio_lab_enabled(void);
++extern uint64_t sumire_volume_click(void);
++/* kdebug collects a readback, never a requested level. Only the most
++ * recent short key is visible. One atomic publication pairs it with the
++ * confirmed value in thousandths. */
++static uint64_t s48_result;
++static void
++s48_confirm(uint64_t edge, unsigned value)
++{
++    if (value>1000 || !edge || edge>(~0ULL>>11) || edge!=sumire_volume_click()) return;
++    uint64_t now=mach_absolute_time(), start=edge>>1;
++    if (now>=start && now-start<=1600*19200ULL)
++        __atomic_store_n(&s48_result,(edge<<10)|value,__ATOMIC_RELEASE);
++}
++static int
++s48_info SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++    if (req->newptr) return EPERM;
++    if (!sumire_audio_lab_enabled()) return ENOENT;
++    struct proc *p=current_proc();
++    if (!p || (strcmp(p->p_comm,"SpringBoard") && strcmp(p->p_comm,"mediaserverd")))
++        return EPERM;
++    uint64_t edge=sumire_volume_click();
++    uint64_t value=__atomic_load_n(&s48_result,__ATOMIC_ACQUIRE);
++    uint64_t now=mach_absolute_time(),start=edge>>1;
++    if (now<start || now-start>1600*19200ULL || edge!=sumire_volume_click()) edge=0;
++    uint64_t pair[2]={edge,edge && (value>>10)==edge ? (value&1023) : 1001};
++    return SYSCTL_OUT(req,pair,sizeof(pair));
++}
++SYSCTL_PROC(_kern, OID_AUTO, sumire_click, CTLTYPE_OPAQUE|CTLFLAG_RD|CTLFLAG_LOCKED,
++    0,0,s48_info,"S,sumire_click","Latest short volume key and silent HAL readback");
++#endif
++
+ /*
+  * Support syscall SYS_kdebug_trace64. 64-bit args on K32 will get truncated
+  * to fit in 32-bit record format.
+@@ -1694,13 +1729,14 @@
+      * No payload strings. This does not enable system tracing or alter
+      * kdebug filters, return values or event delivery. */
+     if (__improbable(uap->code == 0x2104b454u && uap->arg1 == 0x534d3435u &&
+-                     uap->arg2 >= 1 && uap->arg2 <= 17 && uap->arg3 <= 1000 &&
+-                     uap->arg4 == 0 && p && !strcmp(p->p_comm, "mediaserverd"))) {
+-        extern bool sumire_audio_lab_enabled(void);
++                     uap->arg2 >= 1 && uap->arg2 <= 20 && uap->arg3 <= 1000 &&
++                     ((uap->arg2==20 && uap->arg4) || (uap->arg2!=20 && !uap->arg4)) && p && !strcmp(p->p_comm, "mediaserverd"))) {
++        if (uap->arg2==20 && sumire_audio_lab_enabled())
++            s48_confirm(uap->arg4,(unsigned)uap->arg3);
+         static unsigned emitted;
+         if (sumire_audio_lab_enabled() &&
+-            __atomic_load_n(&emitted, __ATOMIC_RELAXED) < 32 &&
+-            __atomic_fetch_add(&emitted, 1u, __ATOMIC_RELAXED) < 32)
++            __atomic_load_n(&emitted, __ATOMIC_RELAXED) < 96 &&
++            __atomic_fetch_add(&emitted, 1u, __ATOMIC_RELAXED) < 96)
+             printf("Sumire HAL tick=%llu event=%u value=%u\n", mach_absolute_time(),
+                    (unsigned)uap->arg2, (unsigned)uap->arg3);
+     }

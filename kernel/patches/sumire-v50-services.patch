@@ -1,0 +1,22 @@
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -2593,6 +2593,9 @@
+         if (!strcmp(name, "audiomxd")) sumire_ui_services |= 4;
+         if (!strcmp(name, "searchd")) sumire_ui_services |= 8;
+         if (!strcmp(name, "kbd")) sumire_ui_services |= 16;
++        if (!strcmp(name, "assetsd")) sumire_ui_services |= 32;
++        if (!strcmp(name, "photolibraryd")) sumire_ui_services |= 64;
++        if (!strcmp(name, "Preferences")) sumire_ui_services |= 128;
+         if (!strcmp(name, "SpringBoard") || !strcmp(name, "backboardd") ||
+             !strcmp(name, "searchd") || !strcmp(name, "kbd") || !strcmp(name, "Preferences") ||
+             (!strcmp(name, "mediaserverd") &&
+@@ -2636,6 +2639,9 @@
+         printf("Sumire services id=%u mediaserverd=%u mediaremoted=%u audiomxd=%u searchd=%u kbd=%u\n",
+             id, !!(sumire_ui_services & 1), !!(sumire_ui_services & 2), !!(sumire_ui_services & 4),
+             !!(sumire_ui_services & 8), !!(sumire_ui_services & 16));
++    if (sumire_short_samples && (sumire_ui_services & 128))
++        printf("Sumire albums id=%u assetsd=%u photolibraryd=%u\n",
++            id, !!(sumire_ui_services & 32), !!(sumire_ui_services & 64));
+     printf("Sumire UI stacks end %u tick=%llu\n", id, mach_absolute_time());
+ }
+ 

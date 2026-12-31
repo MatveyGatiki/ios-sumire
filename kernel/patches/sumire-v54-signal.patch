@@ -1,0 +1,16 @@
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -3257,10 +3257,12 @@
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
+         extern bool sumire_audio_lab_enabled(void);
+-        extern void sumire_ui_abort(int spring);
++        extern void sumire_ui_abort(unsigned kind);
+         if ((signum & ~WCOREFLAG)==SIGABRT && sumire_audio_lab_enabled()) {
+             if (!strcmp(p->p_comm,"Preferences")) sumire_ui_abort(0);
+             else if (!strcmp(p->p_comm,"SpringBoard")) sumire_ui_abort(1);
++            else if (!strcmp(p->p_comm,"MobileSlideShow")) sumire_ui_abort(2);
++            else if (!strcmp(p->p_comm,"assetsd")) sumire_ui_abort(3);
+         }
+ 		extern int sumire_service_trace;
+ 		extern void sumire_stack_task(task_t task, const char *name, int pid);

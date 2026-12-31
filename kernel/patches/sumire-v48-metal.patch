@@ -1,0 +1,506 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -178,118 +178,230 @@
+ 	pthread_mutexattr_destroy(&attr);
+ }
+ static void gpuCommit(void);
+-/* Sumire v47, read-only. Observe the system's existing session from a
+- * single worker after startup. No setActive, category or volume setters,
+- * no device names, route UIDs, notification dictionaries or app data. */
+-@protocol SumireAudioSession
+-+ (id<SumireAudioSession>)sharedInstance;
+-- (float)outputVolume;
+-- (double)sampleRate;
+-- (NSInteger)outputNumberOfChannels;
+-- (id)currentRoute;
++#include <sys/sysctl.h>
++#include <notify.h>
++#include <dispatch/dispatch.h>
++#define S48_NAME "org.oneios.sumire.nullvolume.v48"
++static int
++s48_read(uint64_t pair[2])
++{
++    size_t n=2*sizeof(uint64_t);
++    return !sysctlbyname("kern.sumire_click",pair,&n,NULL,0) && n==2*sizeof(uint64_t);
++}
++/* Sumire v48, only in SpringBoard, short keys from a verified audio lab.
++ * Resolve selectors by encoding, with no IMP replacements. All AV calls
++ * run on one worker, all SpringBoard UI calls on its main queue. */
++@protocol S48UI
+++ (id)sharedVolumeControl;
+++ (id)sharedHUDController;
++- (BOOL)_HUDIsDisplayableForCategory:(id)name;
++- (BOOL)_isVolumeHUDVisibleOrFading;
++- (id)visibleHUDView;
++- (void)setMode:(int)mode;
++- (void)setProgress:(float)value;
++- (void)setShowsProgress:(BOOL)visible;
++- (void)presentHUDView:(id)view autoDismissWithDelay:(double)seconds;
+ @end
+-@protocol SumireAudioRoute
+-- (NSArray *)outputs;
+-- (NSString *)portType;
++@protocol S48AV
+++ (id)sharedAVSystemController;
++- (BOOL)currentRouteHasVolumeControl;
++- (BOOL)getVolume:(float *)level forCategory:(id)category;
++- (BOOL)getActiveCategoryVolume:(float *)level andName:(id *)name;
+ @end
++static BOOL
++s48_ok(id target, SEL selector, const char *type)
++{
++    Method m=class_getInstanceMethod(object_getClass(target),selector);
++    const char *t=m ? method_getTypeEncoding(m) : NULL;
++    return t && (!strcmp(t,type) || (*type=='B' && *t=='c' && !strcmp(t+1,type+1)));
++}
++#define S48_CHECK(t,sel,encoding) s48_ok((id)(t),@selector(sel),encoding)
+ static unsigned
+-sumireVolumeCode(float level)
+-{
+-    return level >= 0.0f && level <= 1.0f ? (unsigned)(level*1000.0f+0.5f) : 1001u;
++s48_level(float v)
++{
++    return v>=0.0f && v<=1.0f ? (unsigned)(v*1000.0f+0.5f) : 1001;
++}
++static uint64_t s48_notice;
++static int s48_token=-1;
++static BOOL
++s48_current(uint64_t key,unsigned expected)
++{
++    uint64_t pair[2];
++    return key && s48_read(pair) && pair[0]==key && pair[1]==expected &&
++        __atomic_load_n(&s48_notice,__ATOMIC_ACQUIRE)<(key>>1);
++}
++static void
++s48_log(uint64_t key,unsigned kind,unsigned level,unsigned code)
++{
++    char out[120];
++    snprintf(out,sizeof out,"V48 hud tick=%llu key=%llu kind=%u level=%u code=%u",
++        mach_absolute_time(),key>>1,kind,level,code);
++    kernelLog(out);
+ }
+ static unsigned
+-sumirePortCode(NSString *port)
+-{
+-    if (!port) return 0;
+-    if ([port isEqualToString:@"Speaker"]) return 1;
+-    if ([port isEqualToString:@"Receiver"]) return 2;
+-    return 3;
+-}
+-static unsigned
+-sumireCategoryCode(NSString *name)
+-{
+-    if ([name isEqualToString:@"Ringtone"] || [name isEqualToString:@"Ringer"]) return 1;
+-    if ([name isEqualToString:@"Audio/Video"]) return 2;
+-    return name ? 3 : 0;
+-}
+-static void
+-sumireAudioRead(void)
+-{
+-    Class<SumireAudioSession> cls = (Class<SumireAudioSession>)NSClassFromString(@"AVAudioSession");
+-    if (!cls || ![(Class)cls respondsToSelector:@selector(sharedInstance)]) {
+-        kernelLog("V47 session unavailable");
++s48_display(uint64_t key,unsigned kind,unsigned level)
++{
++    /* kind 1 and 2 are system categories, 3 requests the silent master,
++     * 4 is a readback of that exact click. Never guess a progress value. */
++    unsigned expected=kind==4 ? level : 1001;
++    if (!s48_current(key,expected)) return 1;
++    Class<S48UI> vc=(Class<S48UI>)NSClassFromString(@"VolumeControl");
++    Class<S48UI> hc=(Class<S48UI>)NSClassFromString(@"SBHUDController");
++    Class view=NSClassFromString(@"SBVolumeHUDView");
++    if (!S48_CHECK(vc,sharedVolumeControl,"@16@0:8") ||
++        !S48_CHECK(hc,sharedHUDController,"@16@0:8") || !view) return 2;
++    id<S48UI> control=[vc sharedVolumeControl], manager=[hc sharedHUDController];
++    if (!S48_CHECK(control,_HUDIsDisplayableForCategory:,"B24@0:8@16") ||
++        !S48_CHECK(control,_isVolumeHUDVisibleOrFading,"B16@0:8") ||
++        !S48_CHECK(manager,visibleHUDView,"@16@0:8") ||
++        !S48_CHECK(manager,presentHUDView:autoDismissWithDelay:,"v32@0:8@16d24")) return 3;
++    NSString *category=kind==1 ? @"Ringtone" : @"Audio/Video";
++    if (![control _HUDIsDisplayableForCategory:category]) return 4;
++    static __weak id owned;
++    id visible=[manager visibleHUDView];
++    if ((visible || [control _isVolumeHUDVisibleOrFading]) && (!visible || visible!=owned))
++        return 5;
++    id<S48UI> v=visible ?: [[view alloc] init];
++    if (!S48_CHECK(v,setMode:,"v20@0:8i16") ||
++        !S48_CHECK(v,setProgress:,"v20@0:8f16") ||
++        !S48_CHECK(v,setShowsProgress:,"v20@0:8B16")) return 6;
++    if (!s48_current(key,expected)) return 1;
++    if (kind==3) {
++        uint64_t age=mach_absolute_time()-(key>>1);
++        if (age>1100*19200ULL || age<300*19200ULL) return 7;
++        if (s48_token<0 || notify_set_state(s48_token,key) || notify_post(S48_NAME)) return 8;
++        return 9;
++    }
++    if (level>1000 || (kind!=1 && kind!=2 && kind!=4)) return 10;
++    /* 16H81 uses mode 0 for Ringtone, 1 for Audio/Video. */
++    [v setMode:kind==1 ? 0 : 1];
++    [v setShowsProgress:YES];
++    [v setProgress:level/1000.0f];
++    [manager presentHUDView:v autoDismissWithDelay:1.5];
++    owned=v;
++    return [manager visibleHUDView]==v ? 11 : 12;
++}
++static void
++s48_show(uint64_t key,unsigned kind,unsigned level)
++{
++    dispatch_async(dispatch_get_main_queue(),^{
++        unsigned code=13;
++        @try { code=s48_display(key,kind,level); }
++        @catch (__unused NSException *e) {}
++        s48_log(key,kind,level,code);
++    });
++}
++/* Read the two named categories and the active category, once at start
++ * and once for each short key. Unknown ABI and foreign categories stop
++ * fallback. A reply that arrives after the click expires is diagnostic. */
++static BOOL
++s48_probe(uint64_t key)
++{
++    static int previous=-1;
++    static unsigned lastRing,lastMedia,lastCat,lastCurrent;
++    uint64_t begin=mach_absolute_time();
++    Class<S48AV> cls=(Class<S48AV>)NSClassFromString(@"AVSystemController");
++    id<S48AV> av=S48_CHECK(cls,sharedAVSystemController,"@16@0:8") ?
++        [cls sharedAVSystemController] : nil;
++    unsigned route=2, ring=1001, media=1001, current=1001, cat=0;
++    BOOL get=S48_CHECK(av,getVolume:forCategory:,"B32@0:8^f16@24");
++    BOOL active=S48_CHECK(av,getActiveCategoryVolume:andName:,"B32@0:8^f16^@24");
++    if (S48_CHECK(av,currentRouteHasVolumeControl,"B16@0:8"))
++        route=[av currentRouteHasVolumeControl] ? 1 : 0;
++    if (get) {
++        float value=-1;
++        if ([av getVolume:&value forCategory:@"Ringtone"]) ring=s48_level(value);
++        value=-1;
++        if ([av getVolume:&value forCategory:@"Audio/Video"]) media=s48_level(value);
++    }
++    if (active) {
++        float value=-1;
++        id name=nil;
++        if ([av getActiveCategoryVolume:&value andName:&name]) {
++            current=s48_level(value);
++            cat=[name isEqual:@"Ringtone"] ? 1 : [name isEqual:@"Audio/Video"] ? 2 : 3;
++        }
++    }
++    char line[128];
++    snprintf(line,sizeof line,"V48 av key=%llu route=%u abi=%u ring=%u media=%u cat=%u now=%u us=%llu",
++        key>>1,route,get+2u*active,ring,media,cat,current,(mach_absolute_time()-begin)*10/192);
++    kernelLog(line);
++    BOOL same=previous==0 && !route && lastRing==ring && lastMedia==media &&
++        lastCat==cat && lastCurrent==current;
++    previous=route; lastRing=ring; lastMedia=media;
++    lastCat=cat; lastCurrent=current;
++    if (!key) return NO;
++    if (route==1 && (cat==1 || cat==2) && current<=1000)
++        s48_show(key,cat,current);
++    else if (same && get && active && cat!=3 && s48_token>=0) {
++        s48_show(key,3,1001);
++        return YES;
++    } else s48_log(key,0,1001,14);
++    return NO;
++}
++static void
++s48_next(void)
++{
++    static uint64_t last,start,done;
++    static unsigned keys;
++    static id observer;
++    uint64_t pair[2], now=mach_absolute_time();
++    if (!s48_read(pair)) { kernelLog("V48 click unavailable"); return; }
++    if (!start) {
++        start=now;
++        int t=-1;
++        if (notify_register_check(S48_NAME,&t)==0) s48_token=t;
++        kernelLog(s48_token>=0 ? "V48 click ready" : "V48 click notify_error");
++        observer=[[NSNotificationCenter defaultCenter] addObserverForName:
++            @"AVSystemController_SystemVolumeDidChangeNotification"
++            object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
++                __atomic_store_n(&s48_notice,mach_absolute_time(),__ATOMIC_RELEASE);
++            }];
++        s48_probe(0);
++    } else if (pair[0] && (pair[0]>>1)>start) {
++        uint64_t key=pair[0],age=now-(key>>1);
++        if (keys<64 && key!=last && age>=360*19200ULL && age<=1050*19200ULL) {
++            last=key;
++            ++keys;
++            if (!s48_probe(key)) done=key;
++        } else if (key==last && key!=done && pair[1]<=1000) {
++            done=key;
++            s48_show(key,4,(unsigned)pair[1]);
++        } else if (key==last && key!=done && age>1250*19200ULL) {
++            done=key;
++            s48_log(key,0,1001,15);
++        }
++    }
++    if (now-start>=300*19200000ULL || (keys>=64 && (last==done || pair[0]!=last))) {
++        [[NSNotificationCenter defaultCenter] removeObserver:observer];
++        observer=nil;
++        kernelLog("V48 click end");
+         return;
+     }
+-    id<SumireAudioSession> s = [cls sharedInstance];
+-    if (!s || ![(id)s respondsToSelector:@selector(outputVolume)] ||
+-        ![(id)s respondsToSelector:@selector(currentRoute)] ||
+-        ![(id)s respondsToSelector:@selector(outputNumberOfChannels)] ||
+-        ![(id)s respondsToSelector:@selector(sampleRate)]) {
+-        kernelLog("V47 session incomplete");
+-        return;
+-    }
+-    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+-    NSOperationQueue *queue = [NSOperationQueue new];
+-    queue.maxConcurrentOperationCount = 1;
+-    id observer = [center addObserverForName:@"AVSystemController_SystemVolumeDidChangeNotification"
+-        object:nil queue:queue usingBlock:^(NSNotification *note) {
+-            static unsigned count;
+-            if (count >= 32) return;
+-            ++count;
+-            id level = note.userInfo[@"AVSystemController_AudioVolumeNotificationParameter"];
+-            id category = note.userInfo[@"AVSystemController_AudioCategoryNotificationParameter"];
+-            unsigned code = [level isKindOfClass:[NSNumber class]] ? sumireVolumeCode([level floatValue]) : 1001;
+-            unsigned kind = [category isKindOfClass:[NSString class]] ? sumireCategoryCode(category) : 0;
+-            char line[96];
+-            snprintf(line,sizeof line,"V47 notice tick=%llu category=%u level=%u",mach_absolute_time(),kind,code);
+-            kernelLog(line);
+-        }];
+-    @try {
+-        unsigned last=~0u, lastPort=~0u, lastHz=~0u, lastChannels=~0u, reports=0;
+-        uint64_t began=mach_absolute_time();
+-        for (unsigned i=0;i<360 && reports<64;++i) {
+-            @autoreleasepool {
+-                uint64_t tick=mach_absolute_time();
+-                if (tick<began || tick-began>180*19200000ULL) break;
+-                unsigned level=sumireVolumeCode([s outputVolume]);
+-                id<SumireAudioRoute> r=[s currentRoute];
+-                id<SumireAudioRoute> first=[[r outputs] firstObject];
+-                unsigned port=sumirePortCode([first portType]);
+-                NSInteger n=[s outputNumberOfChannels];
+-                unsigned channels=n>=0 && n<=64 ? (unsigned)n : 65u;
+-                double rate=[s sampleRate];
+-                unsigned hz=rate>=0 && rate<=384000 ? (unsigned)(rate+0.5) : 384001u;
+-                uint64_t elapsed=mach_absolute_time()-tick;
+-                if (level!=last || port!=lastPort || hz!=lastHz || channels!=lastChannels || !(i%20) || elapsed>1920000) {
+-                    char line[126];
+-                    snprintf(line,sizeof line,"V47 session tick=%llu level=%u port=%u hz=%u channels=%u us=%llu",
+-                        tick,level,port,hz,channels,elapsed*10/192);
+-                    kernelLog(line);
+-                    last=level;lastPort=port;lastHz=hz;lastChannels=channels;
+-                    ++reports;
+-                }
+-                if (elapsed>1920000) break;
+-            }
+-            usleep(500000);
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),
++        dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
++        @autoreleasepool {
++            @try { s48_next(); }
++            @catch (__unused NSException *e) { kernelLog("V48 click exception"); }
+         }
+-    } @finally {
+-        [center removeObserver:observer];
+-    }
++    });
+ }
+ static void
+ sumireAudioSchedule(void)
+ {
+     const char *prog=getprogname();
+     if (!prog || strcmp(prog,"SpringBoard")) return;
+-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC),
+-        dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
++    static dispatch_once_t once;
++    dispatch_once(&once,^{
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC),
++            dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+             @autoreleasepool {
+-                @try { sumireAudioRead(); }
+-                @catch (__unused NSException *ex) { kernelLog("V47 session exception"); }
++                @try { s48_next(); }
++                @catch (__unused NSException *e) { kernelLog("V48 click exception"); }
+             }
+         });
+-}
+-
++    });
++}
+ 
+ static void
+ mtlLogSink(const char *line)
+@@ -324,7 +436,7 @@
+ 	gMtl = d;
+ 	op2_trace("G GPU rendering through op2mtl (%.60s)", M.device_name(d));
+     char version[112];
+-    snprintf(version, sizeof version, "V47 plugin=30 %.24s capture=off pso=64", getprogname());
++    snprintf(version, sizeof version, "V48 plugin=31 %.24s capture=off pso=64", getprogname());
+     kernelLog(version);
+     sumireAudioSchedule();
+ 	/* where the code is in this process, so a crash's pc can be found in the unstripped builds (atos -l) */
+@@ -384,19 +496,6 @@
+ 	return (double)(mach_absolute_time() - t0) * tb.numer / tb.denom / 1e6;
+ }
+ 
+-static void
+-addrText(uint64_t a, char *out, size_t cap)
+-{
+-	Dl_info i;
+-	if (a && dladdr((const void *)a, &i) && i.dli_fbase) {
+-		const char *n = i.dli_fname ? strrchr(i.dli_fname, '/') : NULL;
+-		n = n ? n + 1 : (i.dli_fname ? i.dli_fname : "?");
+-		snprintf(out, cap, "%.12s+%llx", n, (unsigned long long)(a - (uint64_t)i.dli_fbase));
+-	} else {
+-		snprintf(out, cap, "%llx", (unsigned long long)a);
+-	}
+-}
+-
+ /* Structs and architectures */
+ struct MTLTargetDeviceArch {
+ 	uint64_t target;
+@@ -791,7 +890,7 @@
+ 		return nil;
+ 	}
+ 	id queue = [[gQueueClass alloc] init];
+-	op2_log(@"newCommandQueue: queue instance %p created", (__bridge void *)queue);
++
+ 	return queue;
+ }
+ 
+@@ -825,10 +924,6 @@
+ 		if (gMtl && cb->work)
+ 			gpuCommit();
+ 		if (cb->presentedDrawable != nil) {
+-			static uint32_t sLogCommitCount = 0;
+-			if (++sLogCommitCount <= 3) {
+-				op2_log(@"Presenting drawable %p at commit (#%u)", cb->presentedDrawable, sLogCommitCount);
+-			}
+ 			if ([cb->presentedDrawable respondsToSelector:@selector(present)]) {
+ 				[cb->presentedDrawable present];
+ 			}
+@@ -881,10 +976,6 @@
+ static void
+ commandBufferPresentDrawable(id self, __unused SEL _cmd, id drawable)
+ {
+-	static uint32_t sLogPresentCount = 0;
+-	if (++sLogPresentCount <= 3) {
+-		op2_log(@"presentDrawable: %p (#%u)", drawable, sLogPresentCount);
+-	}
+ 	void **slot = stateOf(self);
+ 	struct op2_cmd_buf *cb = slot ? (struct op2_cmd_buf *)*slot : NULL;
+ 	if (cb) {
+@@ -1256,13 +1347,9 @@
+ OP2_RETURNS_RETAINED static id
+ deviceNewTextureIOSurface(id self, SEL _cmd, id descriptor, void *surface, NSUInteger plane)
+ {
+-	op2_log(@"newTextureWithDescriptor:iosurface:%p plane:%lu called", surface, (unsigned long)plane);
+ 	if (!surface) {
+ 		/* SpringBoard asks for 162x162 and 2592x2592 render targets this way (round g5b-2): with no surface
+ 		 * it is an ordinary texture, so make one (on the GPU) instead of a stub that cannot be drawn into */
+-		op2_trace("G newTextureWithDescriptor:iosurface: NULL surface, %lux%lu fmt %lu usage %lx: a plain texture",
+-		          (unsigned long)[descriptor width], (unsigned long)[descriptor height],
+-		          (unsigned long)[descriptor pixelFormat], (unsigned long)[descriptor usage]);
+ 		return deviceNewTexture(self, _cmd, descriptor);
+ 	}
+ 	if (gTextureClass == Nil) {
+@@ -1299,9 +1386,6 @@
+ 			t->gpu = M.texture_new(dev, 80 /* BGRA8Unorm */, (uint32_t)t->width, (uint32_t)t->height, 1, 1);
+ 			t->yuv = t->gpu != NULL;
+ 			t->yuvSeed = 0xffffffffu;
+-			op2_log(@"G iosurface %u: YCbCr texture fmt %lu %lux%lu emulated as BGRA (%s)", IOSurfaceGetID(s),
+-			        (unsigned long)t->pixelFormat, (unsigned long)t->width, (unsigned long)t->height,
+-			        t->gpu ? "ok" : M.last_error());
+ 		} else if (planes == 0 && plane == 0) {
+ 			t->gpu = M.texture_from_iosurface(dev, IOSurfaceGetID(s), (uint32_t)t->pixelFormat, (uint32_t)t->width,
+ 			                                  (uint32_t)t->height, (uint32_t)IOSurfaceGetBytesPerRow(s));
+@@ -1325,17 +1409,10 @@
+ 			else if (plane == 0)
+ 				t->gpu = M.texture_from_iosurface(dev, IOSurfaceGetID(s), (uint32_t)t->pixelFormat,
+ 				                                  (uint32_t)t->width, (uint32_t)t->height, stride);
+-			static unsigned sLogged;
+-			if (sLogged++ < 12)
+-				op2_log(@"G iosurface %u plane %lu/%zu fmt %lu %lux%lu offset %u stride %u -> %s", IOSurfaceGetID(s),
+-				        (unsigned long)plane, planes, (unsigned long)t->pixelFormat, (unsigned long)t->width,
+-				        (unsigned long)t->height, off, stride, t->gpu ? "GPU" : "none");
+ 		}
+ 		if (!t->gpu)
+ 			op2_log(@"G iosurface texture not on the GPU: %s", M.last_error());
+ 	}
+-	op2_log(@"Created IOSurface texture %p (%lux%lu, fmt %lu, id %llu)",
+-	        tex, (unsigned long)t->width, (unsigned long)t->height, (unsigned long)t->pixelFormat, (unsigned long long)t->uniqueID);
+ 	return tex;
+ }
+ 
+@@ -1457,9 +1534,6 @@
+ 	} else {
+ 		t->src = NULL;
+ 	}
+-	op2_trace("T bytes texture %lux%lu fmt %lu len %lu bpr %lu %s", (unsigned long)t->width,
+-	          (unsigned long)t->height, (unsigned long)t->pixelFormat, (unsigned long)length, (unsigned long)bpr,
+-	          t->gpu ? "gpu" : "cpu");
+ 	return tex;
+ }
+ 
+@@ -1876,8 +1950,6 @@
+ 			.normalized = d.normalizedCoordinates, .lod_min = d.lodMinClamp, .lod_max = d.lodMaxClamp,
+ 		};
+ 		*slot = M.sampler_new(dev, &sd);
+-		op2_trace("Smp min %u mag %u mip %u wrap %u/%u/%u norm %d", sd.min_filter, sd.mag_filter, sd.mip_filter,
+-		          sd.s, sd.t, sd.r, sd.normalized);
+ 	}
+ 	return s;
+ }
+@@ -2047,14 +2119,6 @@
+         !fillFunction(&d->fragment, ff, p->f, sizeof p->f)) {
+ 		op2_log(@"G pipeline #%u: vertex %@ / fragment %@ not on the GPU", p->serial, pd.vertexFunction.name,
+ 		        pd.fragmentFunction.name);
+-		/* blur pipelines arrive like this (FABLE-REVIEW H/I): what IS in the descriptor, and who asked */
+-		char caller[64];
+-		addrText((uint64_t)__builtin_return_address(0), caller, sizeof caller);
+-		op2_trace("G pipeline #%u desc %s: vf %p %s ff %p %s label %s samples %lu topo %lu from %s", p->serial,
+-		          object_getClassName(pd), (__bridge void *)vf, vf ? object_getClassName(vf) : "-",
+-		          (__bridge void *)ff, ff ? object_getClassName(ff) : "-",
+-		          pd.label ? [pd.label UTF8String] : "-", (unsigned long)pd.sampleCount,
+-		          (unsigned long)pd.inputPrimitiveTopology, caller);
+ 		free(d);
+ 		return pipeline;
+ 	}
+@@ -2835,20 +2899,20 @@
+ 	gAcceleratorPort = port;
+ 	gDeviceInstance = self;
+ 	(void)_cmd;
+-	op2_log(@"Initialized OP2MetalDevice (%p) for IOAcceleratorES port %u", self, port);
++
+ 	return self;
+ }
+ 
+ static void
+ deviceInitLimits(__unused id self, __unused SEL _cmd)
+ {
+-	op2_log(@"[OP2MetalDevice initLimits] called");
++
+ }
+ 
+ static void
+ deviceRegisterDevices(id self, __unused SEL _cmd)
+ {
+-	op2_log(@"+[OP2MetalDevice registerDevices] invoked by Metal.framework");
++
+ 	if (gDeviceInstance == nil) {
+ 		io_service_t service = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("IOAcceleratorES"));
+ 		if (!service) {
+@@ -2863,7 +2927,7 @@
+ 	if (!gDeviceAdded && gDeviceInstance != nil) {
+ 		void (*pMTLAddDevice)(id) = (void (*)(id))dlsym(RTLD_DEFAULT, "MTLAddDevice");
+ 		if (pMTLAddDevice) {
+-			op2_log(@"Adding OP2MetalDevice %p to Metal device array via MTLAddDevice", gDeviceInstance);
++
+ 			pMTLAddDevice(gDeviceInstance);
+ 			gDeviceAdded = YES;
+ 		}
+@@ -3255,7 +3319,7 @@
+ 	class_addMethod(device, sel_registerName("forwardInvocation:"), (IMP)deviceForwardInvocation, "v@:@");
+ 
+ 	objc_registerClassPair(device);
+-	op2_log(@"Class OP2MetalDevice registered successfully");
++
+ 
+ 	/* Bind class method +registerDevices on metaclass */
+ 	Class metaClass = object_getClass((id)device);

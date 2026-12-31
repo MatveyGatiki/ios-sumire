@@ -1,0 +1,26 @@
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -2199,6 +2199,23 @@
+ 
+ 		error = cs_entitlements_blob_get(pt, &start, &length);
+ 		proc_unlock(pt);
++#if defined(ARM64_BOARD_SUMIRE)
++		/* Compare normal metadata requests during the read-only lab run.
++		 * Never emit the blob, token, path, user ID or process ID. */
++		extern bool sumire_audio_lab_enabled(void);
++		if (sumire_audio_lab_enabled()) {
++			static unsigned reported[3][3];
++			unsigned app = !strcmp(pt->p_comm,"MobileSlideShow") ? 0 :
++			    !strcmp(pt->p_comm,"Preferences") ? 1 :
++			    !strcmp(pt->p_comm,"assetsd") ? 2 : 3;
++			unsigned from = forself ? 0 : !strcmp(current_proc()->p_comm,"tccd") ? 1 : 2;
++			if (app < 3 && __atomic_fetch_add(&reported[app][from],1u,__ATOMIC_RELAXED) < 4) {
++				unsigned state = error ? 0 : (!start || !length) ? 1 :
++				    usize < length ? 2 : 3;
++				printf("Sumire metadata app=%u from=%u state=%u\n",app,from,state);
++			}
++		}
++#endif
+ 		if (error) {
+ 			break;
+ 		}

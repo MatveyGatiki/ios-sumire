@@ -1,0 +1,23 @@
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -659,7 +659,10 @@
+             code=n ? 0 : 3;
+         }
+     }
+-    char line[480];
++    /* Each serial record is limited to 255 bytes, including its newline.
++     * Keep the first 16 complete shared-cache frames. */
++    if (n>16) n=16;
++    char line[252];
+     int k=snprintf(line,sizeof(line),
+         "Sumire prefthrow tick=%llu slide=%x code=%u n=%u bt:",tick,slide,code,n);
+     for (unsigned i=0;i<n && k>0 && (unsigned)k+18<sizeof(line);i++)
+@@ -687,7 +690,7 @@
+     vm_map_t map=get_task_map(task);
+     uint64_t tick=mach_absolute_time();
+     s50_prefthrow(map,slide,tick);
+-    char line[512];
++    char line[252];
+     int n=snprintf(line,sizeof(line),
+         "Sumire prefabort tick=%llu slide=%x pc=%llx lr=%llx bt:",
+         tick,slide,pc,lr);

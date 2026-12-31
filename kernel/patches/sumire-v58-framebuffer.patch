@@ -1,0 +1,33 @@
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -824,7 +824,7 @@
+     PE_parse_boot_argn("sumire_stack", &stackMode, sizeof(stackMode));
+     fLab = (stackMode == 4);
+     if (fLab) s45_mmcc=mmcc;
+-    if (fLab) IOLog("Sumire v57: display lab, A filter=0 samples=1 pace=V read=W tx=F use=I check=X panel=E sync=1\n");
++    if (fLab) IOLog("Sumire v58: display lab, A filter=0 samples=1 pace=V read=W tx=F use=I check=X panel=E sync=1\n");
+ 	fVsync->setTimeoutUS(OP2_FB_VSYNC_US);
+ 
+ 	IOLog("OP2 FB: fPixels=0x%lx fPhys=0x%llx %ux%u stride=%u\n",
+@@ -976,6 +976,7 @@
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
+ extern "C" void sumire_ui_stall_request(void);
++extern "C" void sumire_tone_ready(void);
+ extern "C" void sumire_volume_finish(uint64_t start);
+ extern "C" void sumire_fb_volume_window(uint64_t start);
+ void sumire_fb_volume_window(uint64_t start)
+@@ -3085,6 +3086,13 @@
+         op2_fb_present_count && (!lastSample || now - lastSample >= 3 * second)) {
+         lastSample = now;
+         sumire_ui_stall_request();
++    }
++    if (fb->fLab && !displayOff && op2_fb_present_count >= 8) {
++        static bool ready;
++        if (!ready) {
++            ready = true;
++            sumire_tone_ready();
++        }
+     }
+     if (fb->fLab && (started || elapsed)) {
+         sumire_io_window(now, elapsed != 0);

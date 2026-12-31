@@ -1,0 +1,105 @@
+--- a/bsd/kern/kdebug.c
++++ b/bsd/kern/kdebug.c
+@@ -1694,7 +1694,7 @@
+      * No payload strings. This does not enable system tracing or alter
+      * kdebug filters, return values or event delivery. */
+     if (__improbable(uap->code == 0x2104b454u && uap->arg1 == 0x534d3435u &&
+-                     uap->arg2 >= 1 && uap->arg2 <= 7 && uap->arg3 <= 1000 &&
++                     uap->arg2 >= 1 && uap->arg2 <= 17 && uap->arg3 <= 1000 &&
+                      uap->arg4 == 0 && p && !strcmp(p->p_comm, "mediaserverd"))) {
+         extern bool sumire_audio_lab_enabled(void);
+         static unsigned emitted;
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -1756,7 +1756,7 @@
+ #define SUMIRE_AUDIO_NEW 614u
+ #define SUMIRE_AUDIO_ENTRY 4132u
+ #define SUMIRE_AUDIO_START (20u + SUMIRE_AUDIO_OLD + SUMIRE_AUDIO_NEW)
+-static const uint8_t sumire_audio_sha[32] = { 0x7e, 0xd4, 0xbc, 0x98, 0xbe, 0xb5, 0x16, 0xb5, 0x6c, 0xc3, 0x47, 0xc9, 0x5d, 0xe0, 0x15, 0xc5, 0x2e, 0xc6, 0x2d, 0x40, 0xbc, 0x08, 0xaf, 0xc2, 0x98, 0x55, 0x69, 0xb3, 0xb9, 0x1d, 0x6a, 0x2b };
++static const uint8_t sumire_audio_sha[32] = { 0xf1, 0x52, 0xab, 0x5f, 0x90, 0x8c, 0xca, 0xd4, 0x6c, 0x3b, 0x17, 0x74, 0xdb, 0x63, 0x12, 0x84, 0xcb, 0xe8, 0xc9, 0x72, 0xbb, 0x2d, 0x61, 0x44, 0x46, 0x8c, 0xb5, 0xee, 0x02, 0x27, 0xa8, 0x16 };
+ static uint8_t *sumire_audio_data;
+ static unsigned sumire_audio_seen;
+ static unsigned sumire_audio_lab, sumire_audio_file_read;
+@@ -1824,7 +1824,7 @@
+     unsigned lo = 0, hi = SUMIRE_AUDIO_COUNT;
+     /* Exact extents verified on the unmounted development clone. A
+      * read is not proof of a successful HAL factory or Initialize call. */
+-    if (offset < 6125342720ULL + 70368u && end > 6125342720ULL && !sumire_audio_file_read++)
++    if (offset < 6125342720ULL + 70512u && end > 6125342720ULL && !sumire_audio_file_read++)
+         printf("Sumire audio: OP2NullAudio extent read\n");
+     const uint8_t *records = sumire_audio_data + SUMIRE_AUDIO_START;
+     while (lo < hi) {
+@@ -2569,6 +2569,9 @@
+ static thread_call_t sumire_stall_call;
+ static unsigned sumire_stall_sequence, sumire_ui_services;
+ static bool sumire_short_samples;
++static thread_call_t sumire_audio_key_call;
++static uint64_t sumire_audio_key_at;
++static unsigned sumire_audio_keys, sumire_audio_key_index;
+ extern void sumire_ui_first_thread(task_t task, const char *name, int pid);
+ static thread_call_t sumire_volume_call;
+ static uint64_t sumire_volume_start;
+@@ -2591,7 +2594,9 @@
+         if (!strcmp(name, "searchd")) sumire_ui_services |= 8;
+         if (!strcmp(name, "kbd")) sumire_ui_services |= 16;
+         if (!strcmp(name, "SpringBoard") || !strcmp(name, "backboardd") ||
+-            !strcmp(name, "searchd") || !strcmp(name, "kbd")) {
++            !strcmp(name, "searchd") || !strcmp(name, "kbd") ||
++            (!strcmp(name, "mediaserverd") &&
++             __atomic_load_n(&sumire_audio_key_at, __ATOMIC_ACQUIRE) != 0)) {
+             task_t target = proc_task(process);
+             if (target != TASK_NULL)
+                 sumire_ui_first_thread(target, name, pid);
+@@ -2676,9 +2681,39 @@
+         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+ }
+ 
++/* Bounded first-thread samples on the existing UI sampler. The button
++ * producer only queues work. One set at a time, at most four per boot. */
++static void
++sumire_audio_key_sample(__unused thread_call_param_t a, __unused thread_call_param_t b)
++{
++    static const unsigned delays[] = { 16, 56, 180, 430 };
++    uint64_t anchor = __atomic_load_n(&sumire_audio_key_at, __ATOMIC_ACQUIRE);
++    if (!anchor) return;
++    uint64_t now = mach_absolute_time();
++    if (sumire_audio_key_index < 4 && now >= anchor && now - anchor < 600 * 19200ULL) {
++        printf("Sumire keyprobe tick=%llu base=%llu step=%u\n", now, anchor, sumire_audio_key_index);
++        sumire_ui_stall_request();
++        ++sumire_audio_key_index;
++        uint64_t due = anchor + (sumire_audio_key_index < 4 ? delays[sumire_audio_key_index] : 1200u) * 19200ULL;
++        thread_call_enter_delayed(sumire_audio_key_call, due > now ? due : now + 19200ULL);
++        return;
++    }
++    sumire_audio_key_index = 0;
++    __atomic_store_n(&sumire_audio_key_at, 0ULL, __ATOMIC_RELEASE);
++}
++
+ uint64_t
+ sumire_volume_trigger(void)
+ {
++    thread_call_t probe = __atomic_load_n(&sumire_audio_key_call, __ATOMIC_ACQUIRE);
++    if (probe && __atomic_load_n(&sumire_audio_keys, __ATOMIC_RELAXED) < 4) {
++        uint64_t zero = 0, now = mach_absolute_time();
++        if (__atomic_compare_exchange_n(&sumire_audio_key_at, &zero, now, false,
++            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++            __atomic_fetch_add(&sumire_audio_keys, 1u, __ATOMIC_RELAXED);
++            thread_call_enter_delayed(probe, now + 16 * 19200ULL);
++        }
++    }
+     if (!__atomic_load_n(&sumire_volume_call, __ATOMIC_ACQUIRE)) return 0;
+     uint64_t start = mach_absolute_time();
+     __atomic_store_n(&sumire_volume_start, start, __ATOMIC_RELEASE);
+@@ -2716,6 +2751,12 @@
+         thread_call_t call = thread_call_allocate_with_options(sumire_ui_stall_sample,
+             NULL, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
+         __atomic_store_n(&sumire_stall_call, call, __ATOMIC_RELEASE);
++        if (call && enabled == 4 && sumire_audio_lab_enabled()) {
++            thread_call_t probe = thread_call_allocate_with_options(sumire_audio_key_sample,
++                NULL, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
++            __atomic_store_n(&sumire_audio_key_call, probe, __ATOMIC_RELEASE);
++            printf("Sumire keyprobe ready=%u\n", probe != NULL);
++        }
+         printf("Sumire UI stack sampler ready=%d\n", call != NULL);
+     }
+     if (enabled == 1 &&

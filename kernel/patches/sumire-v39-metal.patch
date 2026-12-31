@@ -1,0 +1,732 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -213,20 +213,9 @@
+ 	}
+ 	gMtl = d;
+ 	op2_trace("G GPU rendering through op2mtl (%.60s)", M.device_name(d));
+-	/* the last boot's frame captures are not this boot's: remove captures older than this boot (a backboardd
+-	 * restarted in the same boot keeps them: round fable-25 lost its captures that way) */
+-	if (!strcmp(getprogname(), "backboardd")) {
+-		struct timeval boot = { 0 };
+-		size_t bl = sizeof boot;
+-		if (sysctlbyname("kern.boottime", &boot, &bl, NULL, 0) == 0)
+-			for (unsigned n = 0; n < 8; n++) {
+-				char path[64];
+-				struct stat st;
+-				snprintf(path, sizeof path, "/private/var/tmp/op2cap-%u.bgra", n);
+-				if (stat(path, &st) == 0 && st.st_mtime < boot.tv_sec)
+-					unlink(path);
+-			}
+-	}
++    char version[112];
++    snprintf(version, sizeof version, "V39 plugin=28 %.24s capture=off pso=64", getprogname());
++    kernelLog(version);
+ 	/* where the code is in this process, so a crash's pc can be found in the unstripped builds (atos -l) */
+ 	Dl_info a, b;
+ 	if (dladdr((const void *)M.version, &a) && dladdr((const void *)&mtlOpen, &b))
+@@ -262,15 +251,17 @@
+     if (end >= window && end - window >= 19200000) {
+         snprintf(summary, sizeof(summary), "V16 t=%llu:%llu p=%u/%llu s=%u/%llu w=%u/%llu",
+             window, end, calls[0], ticks[0]/19200, calls[1], ticks[1]/19200, calls[2], ticks[2]/19200);
++        size_t used = strlen(summary);
++        snprintf(summary + used, sizeof(summary) - used, " %.16s", getprogname());
+         memset(calls, 0, sizeof(calls));
+         memset(ticks, 0, sizeof(ticks));
+         window = end;
+     }
+     pthread_mutex_unlock(&lock);
+     if (summary[0]) kernelLog(summary);
+-    if (end - begin >= 9600000) {
++    if (end - begin >= (stage == SumirePipeline ? 80 : 50) * 19200ULL) {
+         char line[100];
+-        snprintf(line, sizeof(line), "V16 span %c %llu %llu", "psw"[stage], begin, end);
++        snprintf(line, sizeof(line), "V16 span %c %llu %llu %.16s", "psw"[stage], begin, end, getprogname());
+         kernelLog(line);
+     }
+ }
+@@ -979,6 +970,13 @@
+ 	}
+ }
+ 
++static unsigned gSumirePromoted;
++static BOOL sumireBackboard(void)
++{
++    const char *name = getprogname();
++    return name && !strcmp(name, "backboardd");
++}
++
+ /* ---- Textures ---- */
+ struct op2_texture {
+ 	id device;
+@@ -992,6 +990,7 @@
+ 	NSUInteger plane;
+ 	uint64_t uniqueID;
+ 	BOOL isDrawable;
++    BOOL private43;
+ 	NSUInteger allocatedSize;
+ 	void *bytes;
+ 	op2mtl_texture *gpu;     /* G5b: the GPU texture; NULL = the CPU copy in `bytes` (or nothing) */
+@@ -1011,36 +1010,6 @@
+ };
+ static volatile uint64_t gFrameGen = 1;   /* bumped by every GPU commit */
+ 
+-/*
+- * Frame capture (docs/FABLE-REVIEW.md C2, the userland half): what the GPU drew, without a camera. The last
+- * IOSurface-backed colour target a render pass used is the screen; after a commit, at most once every 40 s and only
+- * if something was drawn since, it is read back and written at half size to /private/var/tmp/op2cap-<n>.bgra
+- * (n = 0..7, round robin; a 16-byte header "OP2C", width, height, commit number, then BGRA rows).
+- * tools/op2cap-pull.sh reads them from TWRP and makes PNGs.
+- */
+-static pthread_mutex_t gCapLock = PTHREAD_MUTEX_INITIALIZER;
+-static op2mtl_texture *gCapTex;
+-static unsigned gCapW, gCapH, gCapN, gCapCommit;
+-static uint64_t gCapLast;
+-
+-static void
+-captureForget(op2mtl_texture *t)
+-{
+-	pthread_mutex_lock(&gCapLock);
+-	if (gCapTex == t)
+-		gCapTex = NULL;
+-	pthread_mutex_unlock(&gCapLock);
+-}
+-
+-static void
+-captureNote(op2mtl_texture *t, unsigned w, unsigned h)
+-{
+-	pthread_mutex_lock(&gCapLock);
+-	gCapTex = t;
+-	gCapW = w;
+-	gCapH = h;
+-	pthread_mutex_unlock(&gCapLock);
+-}
+ 
+ static void
+ textureFree(void *state)
+@@ -1048,7 +1017,6 @@
+ 	struct op2_texture *t = (struct op2_texture *)state;
+ 	if (t) {
+ 		if (t->gpu) {
+-			captureForget(t->gpu);
+ 			M.texture_free(t->gpu);
+ 		}
+ 		if (t->iosurface) {
+@@ -1173,7 +1141,7 @@
+ textureReplace(id self, __unused SEL _cmd, MTLRegion r, NSUInteger level, const void *bytes, NSUInteger bpr)
+ {
+ 	struct op2_texture *t = textureOf(self);
+-	if (!t || !bytes || !r.size.width || !r.size.height)
++	if (!t || t->private43 || !bytes || !r.size.width || !r.size.height)
+ 		return;
+ 	if (t->gpu) {
+ 		/* round fable-20: status-bar layers drew as opaque black boxes: what alpha does CA hand us? The corner and
+@@ -1217,7 +1185,7 @@
+ textureGetBytes(id self, __unused SEL _cmd, void *bytes, NSUInteger bpr, MTLRegion r, NSUInteger level)
+ {
+ 	struct op2_texture *t = textureOf(self);
+-	if (!t || !bytes)
++	if (!t || t->private43 || !bytes)
+ 		return;
+ 	if (t->gpu) {
+ 		if (!M.texture_read(t->gpu, (uint32_t)level, (uint32_t)r.origin.x, (uint32_t)r.origin.y,
+@@ -1415,7 +1383,7 @@
+ }
+ 
+ OP2_RETURNS_RETAINED static id
+-deviceNewTexture(id self, __unused SEL _cmd, id descriptor)
++newPlainTexture(id self, id descriptor, BOOL internal)
+ {
+ 	if (gTextureClass == Nil) {
+ 		return nil;
+@@ -1446,8 +1414,24 @@
+ 	/* G5b: 2D textures on the GPU; anything else keeps the CPU copy */
+ 	op2mtl_device *dev = mtl();
+ 	if (dev && t->textureType == 2 /* MTLTextureType2D */) {
+-		t->gpu = M.texture_new(dev, (uint32_t)t->pixelFormat, (uint32_t)t->width, (uint32_t)t->height,
+-		                       (uint32_t)t->levels, (uint32_t)t->usage);
++        /* v27 cannot render BGR5A1. A private, single-level color target has
++         * no user byte layout. Match the pipeline's BGRA8 backend format.
++         * No IOSurface, no bytes-no-copy source, no pixel format views. */
++        BOOL widen = internal && t->pixelFormat == MTLPixelFormatBGR5A1Unorm &&
++            t->storageMode == MTLStorageModePrivate && t->levels == 1 &&
++            (t->usage & MTLTextureUsageRenderTarget) &&
++            !(t->usage & ~(MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget)) &&
++            sumireBackboard();
++        uint32_t format = widen ? MTLPixelFormatBGRA8Unorm : (uint32_t)t->pixelFormat;
++        t->gpu = M.texture_new(dev, format, (uint32_t)t->width, (uint32_t)t->height,
++            (uint32_t)t->levels, (uint32_t)t->usage);
++        if (t->pixelFormat == 43) {
++            t->private43 = widen && t->gpu;
++            if (t->private43) __atomic_add_fetch(&gSumirePromoted, 1, __ATOMIC_RELAXED);
++            op2_trace("V39 fmt43 %lux%lu storage=%lu use=%lx backend=%u ok=%d", (unsigned long)t->width,
++                (unsigned long)t->height, (unsigned long)t->storageMode, (unsigned long)t->usage,
++                format, t->gpu != NULL);
++        }
+ 		if (!t->gpu)
+ 			op2_log(@"G texture not on the GPU: %s", M.last_error());
+ 	} else if (dev) {
+@@ -1458,11 +1442,17 @@
+ 	return tex;
+ }
+ 
++OP2_RETURNS_RETAINED static id
++deviceNewTexture(id self, __unused SEL _cmd, id descriptor)
++{
++    return newPlainTexture(self, descriptor, YES);
++}
++
+ /* copy a bytes-no-copy texture's memory to its GPU texture */
+ static void
+ textureUploadSource(struct op2_texture *t)
+ {
+-	if (!t->gpu || !t->src)
++	if (t->private43 || !t->gpu || !t->src)
+ 		return;
+ 	if (!M.texture_replace(t->gpu, 0, 0, 0, (uint32_t)t->width, (uint32_t)t->height, t->src, t->srcBpr))
+ 		op2_log(@"G bytes texture upload: %s", M.last_error());
+@@ -1479,7 +1469,7 @@
+ deviceNewTextureBytesNoCopy(id self, SEL _cmd, void *bytes, NSUInteger length, id descriptor,
+                             void (^deallocator)(void *, NSUInteger))
+ {
+-	id tex = deviceNewTexture(self, _cmd, descriptor);
++	id tex = newPlainTexture(self, descriptor, NO);
+ 	struct op2_texture *t = tex ? textureOf(tex) : NULL;
+ 	if (!t) {
+ 		if (deallocator)
+@@ -1934,6 +1924,7 @@
+ 
+ /* ---- Render pipeline states ---- */
+ struct op2_pipeline {
++    id vertexLibrary, fragmentLibrary;
+ 	op2mtl_pipeline *gpu;   /* NULL: did not compile (logged); draws with it are skipped */
+ 	char v[64], f[64];      /* function names, for the log */
+ 	unsigned serial;
+@@ -1945,6 +1936,7 @@
+ 	struct op2_pipeline *p = (struct op2_pipeline *)state;
+ 	if (p->gpu)
+ 		M.pipeline_free(p->gpu);
++    p->vertexLibrary = p->fragmentLibrary = nil;
+ 	free(p);
+ }
+ 
+@@ -2004,6 +1996,73 @@
+ 		                      (unsigned long long)fn->constants[i].bits);
+ }
+ 
++/* Immutable Metal PSOs. Compare only data the backend consumes, never
++ * struct padding. The value retains its libraries, so a freed library's
++ * address cannot accidentally hit a live entry. NSCache is thread-safe,
++ * bounded and can evict entries on memory pressure. */
++static NSCache *sumirePipelines(void)
++{
++    static NSCache *cache;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        const char *prog = getprogname();
++        if (prog && (!strcmp(prog, "backboardd") || !strcmp(prog, "SpringBoard"))) {
++            cache = [NSCache new];
++            cache.countLimit = 64;
++        }
++    });
++    return cache;
++}
++
++static NSData *
++sumireKey(op2mtl_device *dev, const struct op2mtl_pipeline_desc *d)
++{
++    NSMutableData *data = [NSMutableData dataWithCapacity:1536];
++#define APPEND(x) [data appendBytes:&(x) length:sizeof(x)]
++    APPEND(dev);
++    APPEND(d->sample_count);
++    for (unsigned s = 0; s != 2; ++s) {
++        const struct op2mtl_function *fn = s ? &d->fragment : &d->vertex;
++        if (!fn->name || strlen(fn->name) >= 63 || fn->num_constants > OP2MTL_MAX_FC)
++            return nil;
++        APPEND(fn->library);
++        [data appendBytes:fn->name length:strlen(fn->name) + 1];
++        APPEND(fn->num_constants);
++        for (unsigned i = 0; i < fn->num_constants; ++i) {
++            APPEND(fn->constants[i].index);
++            APPEND(fn->constants[i].bits);
++        }
++    }
++    _Static_assert(sizeof(struct op2mtl_vertex_attribute) == 3 * sizeof(uint32_t), "attribute layout");
++    _Static_assert(sizeof(struct op2mtl_vertex_layout) == 3 * sizeof(uint32_t), "vertex layout");
++    APPEND(d->attributes);
++    APPEND(d->layouts);
++    for (unsigned i = 0; i < OP2MTL_MAX_COLOR; ++i) {
++        const struct op2mtl_color_attachment *c = &d->color[i];
++        APPEND(c->pixel_format); APPEND(c->blending);
++        APPEND(c->rgb_op); APPEND(c->alpha_op);
++        APPEND(c->src_rgb); APPEND(c->dst_rgb);
++        APPEND(c->src_alpha); APPEND(c->dst_alpha);
++        APPEND(c->write_mask);
++    }
++#undef APPEND
++    return [data copy];
++}
++
++static unsigned gSumireHit, gSumireMiss, gSumireBad, gSumireDropped;
++static void
++sumireReportPSO(void)
++{
++    char line[128];
++    snprintf(line, sizeof line, "V39 pso %.20s hit=%u miss=%u fail=%u promoted=%u drop=%u",
++        getprogname(), __atomic_load_n(&gSumireHit, __ATOMIC_RELAXED),
++        __atomic_load_n(&gSumireMiss, __ATOMIC_RELAXED),
++        __atomic_load_n(&gSumireBad, __ATOMIC_RELAXED),
++        __atomic_load_n(&gSumirePromoted, __ATOMIC_RELAXED),
++        __atomic_load_n(&gSumireDropped, __ATOMIC_RELAXED));
++    kernelLog(line);
++}
++
+ OP2_RETURNS_RETAINED static id
+ deviceNewRenderPipelineState(__unused id self, __unused SEL _cmd, MTLRenderPipelineDescriptor *pd,
+                              __unused NSError **error)
+@@ -2019,7 +2078,7 @@
+ 	}
+ 	*slot = p;
+ 	static unsigned serial;
+-	p->serial = ++serial;
++    p->serial = __atomic_add_fetch(&serial, 1, __ATOMIC_RELAXED);
+ 	op2mtl_device *dev = mtl();
+ 	if (!dev || !pd)
+ 		return pipeline;
+@@ -2027,12 +2086,12 @@
+ 	struct op2mtl_pipeline_desc *d = calloc(1, sizeof *d);
+ 	if (!d)
+ 		return pipeline;
+-	if (!fillFunction(&d->vertex, pd.vertexFunction, p->v, sizeof p->v) ||
+-	    !fillFunction(&d->fragment, pd.fragmentFunction, p->f, sizeof p->f)) {
++	id vf = pd.vertexFunction, ff = pd.fragmentFunction;
++    if (!fillFunction(&d->vertex, vf, p->v, sizeof p->v) ||
++        !fillFunction(&d->fragment, ff, p->f, sizeof p->f)) {
+ 		op2_log(@"G pipeline #%u: vertex %@ / fragment %@ not on the GPU", p->serial, pd.vertexFunction.name,
+ 		        pd.fragmentFunction.name);
+ 		/* blur pipelines arrive like this (FABLE-REVIEW H/I): what IS in the descriptor, and who asked */
+-		id vf = pd.vertexFunction, ff = pd.fragmentFunction;
+ 		char caller[64];
+ 		addrText((uint64_t)__builtin_return_address(0), caller, sizeof caller);
+ 		op2_trace("G pipeline #%u desc %s: vf %p %s ff %p %s label %s samples %lu topo %lu from %s", p->serial,
+@@ -2071,14 +2130,34 @@
+ 			.write_mask = (uint32_t)c.writeMask,
+ 		};
+ 	}
+-	d->sample_count = pd.sampleCount ? (uint32_t)pd.sampleCount : 1;
++    d->sample_count = pd.sampleCount ? (uint32_t)pd.sampleCount : 1;
++    for (unsigned i = 0; i < OP2MTL_MAX_COLOR; ++i)
++        if (d->color[i].pixel_format == MTLPixelFormatBGR5A1Unorm && sumireBackboard())
++            d->color[i].pixel_format = MTLPixelFormatBGRA8Unorm;
++
++    NSCache *cache = sumirePipelines();
++    NSData *key = cache ? sumireKey(dev, d) : nil;
++    if (key) {
++        id reused = [cache objectForKey:key];
++        if (reused) {
++            free(d);
++            unsigned n = __atomic_add_fetch(&gSumireHit, 1, __ATOMIC_RELAXED);
++            if (n <= 3 || !(n % 64)) sumireReportPSO();
++            return reused;
++        }
++        __atomic_add_fetch(&gSumireMiss, 1, __ATOMIC_RELAXED);
++        p->vertexLibrary = functionOf(vf)->library;
++        p->fragmentLibrary = functionOf(ff)->library;
++    }
+ 
+ 	uint64_t t0 = mach_absolute_time();
+ 	busyBegin("pipeline_new");
+ 	p->gpu = M.pipeline_new(dev, d);
+ 	sumireTiming(SumirePipeline, t0, mach_absolute_time());
+ 	busyEnd();
+-	gLastPipelineAt = mach_absolute_time();
++    gLastPipelineAt = mach_absolute_time();
++    if (p->gpu && key) [cache setObject:pipeline forKey:key];
++    if (!p->gpu) __atomic_add_fetch(&gSumireBad, 1, __ATOMIC_RELAXED);
+ 	double ms = msSince(t0);
+ 
+ 	/* what CA asked for, so a wrong colour can be traced to its pipeline */
+@@ -2105,9 +2184,10 @@
+ 
+ /* ---- Render command encoders ---- */
+ struct op2_encoder {
++    uint64_t started, waitTicks;
+ 	BOOL gpu;                 /* a pass is open on the GPU; every call below is a no-op otherwise */
+ 	BOOL drawable;            /* the bound pipeline compiled */
+-	__unsafe_unretained id pipeline;
++	id pipeline;
+ 	__unsafe_unretained id buf[2][OP2MTL_MAX_BUFFERS];   /* stage 0 vertex, 1 fragment: for offsets + trace */
+ 	NSUInteger off[2][OP2MTL_MAX_BUFFERS];
+ };
+@@ -2119,36 +2199,36 @@
+ static volatile int gFrameTrace = 2;
+ static int gFrameTraceOn;   /* set by metal=8x before any Metal object exists */
+ static unsigned gFrameTraceN;
+-/* big-pass probe: full-screen (-ish) render targets. The first viewport/scissor
+- * sets of such a pass are logged once in a while; explains content that stops
+- * short of the surface bottom (the black band under the dock). */
+-static int gBigPass;
+-static unsigned gPassH;
+-static unsigned gPassW;
+-static unsigned gPassScMinY, gPassScMaxB, gPassScN;
+-static unsigned gPassScX, gPassScW;
+-static unsigned gPassLoad;
+-static float gPassClear[4];
+-
+-static unsigned gPassVpN;
+-static unsigned gPassScY, gPassScH, gPassDraws;
+-
+-/* every draw that can touch the bottom band (rows 1900..2208), with the scissor in force */
+-static void
+-dockDraw(struct op2_encoder *e, const char *kind, NSUInteger count)
+-{
+-	static unsigned sLogged;
+-	return;
+-	sLogged++;
+-	struct op2_buffer *b = (e && e->buf[0][0]) ? bufferOf((id)e->buf[0][0]) : NULL;
+-	void *vp = b && b->gpu ? M.buffer_contents(b->gpu) : NULL;
+-	float *v = vp ? (float *)((char *)vp + e->off[0][0]) : NULL;
+-	op2_trace("P dock draw %s %lu sc %u+%u w %u h %u pass %u v0 %g %g %g %g v1 %g %g %g %g", kind,
+-	    (unsigned long)count, gPassScX, gPassScY, gPassScW, gPassScH, gPassDraws,
+-	    v ? v[0] : 0.0f, v ? v[1] : 0.0f, v ? v[2] : 0.0f, v ? v[3] : 0.0f,
+-	    v ? v[4] : 0.0f, v ? v[5] : 0.0f, v ? v[6] : 0.0f, v ? v[7] : 0.0f);
+-}
+-static unsigned gBigVpLogged;
++/* Time spent in a render pass includes encoding, resource binds and
++ * lazy shader work. It is wall time and may overlap pipeline spans. */
++static uint64_t sumirePassTicks, sumireLockTicks, sumirePassMax, sumirePassWindow;
++static unsigned sumirePassCount;
++static void
++sumireRecordPass(uint64_t start, uint64_t wait, uint64_t end)
++{
++    if (!sumirePassWindow) sumirePassWindow = start;
++    uint64_t cost = end - start;
++    sumirePassTicks += cost;
++    sumireLockTicks += wait;
++    if (cost > sumirePassMax) sumirePassMax = cost;
++    ++sumirePassCount;
++    char line[128];
++    if (cost >= 100 * 19200ULL || wait >= 50 * 19200ULL) {
++        snprintf(line, sizeof line, "V39 slow %.16s pass=%llu:%llu lock_us=%llu",
++                 getprogname(), start, end, wait * 10 / 192);
++        kernelLog(line);
++    }
++    if (end - sumirePassWindow >= 19200000ULL) {
++        snprintf(line, sizeof line, "V39 enc %.16s t=%llu:%llu n=%u ms=%llu max_us=%llu lock_us=%llu",
++             getprogname(), sumirePassWindow, end, sumirePassCount, sumirePassTicks / 19200,
++             sumirePassMax * 10 / 192, sumireLockTicks * 10 / 192);
++        sumirePassCount = 0;
++        sumirePassTicks = sumireLockTicks = sumirePassMax = 0;
++        sumirePassWindow = end;
++        kernelLog(line);
++    }
++}
++
+ static __unsafe_unretained id gTraceTex[2][4];
+ 
+ /* per process, under gPassLock */
+@@ -2161,7 +2241,9 @@
+ encoderClose(struct op2_encoder *e)
+ {
+ 	if (e && e->gpu) {
+-		M.pass_end(gMtl);
++        M.pass_end(gMtl);
++        sumireRecordPass(e->started, e->waitTicks, mach_absolute_time());
++        e->pipeline = nil;
+ 		busyEnd();
+ 		e->gpu = NO;
+ 		pthread_mutex_unlock(&gPassLock);
+@@ -2215,55 +2297,33 @@
+ 			continue;
+ 		struct op2_texture *t = textureOf(tex);
+ 		if (!t || !t->gpu) {
+-			op2_log(@"G pass skipped: colour %u (fmt %lu) %lux%lu is not a GPU texture", i, t ? (unsigned long)t->pixelFormat : 0UL, t ? (unsigned long)t->width : 0UL, t ? (unsigned long)t->height : 0UL);
++            __atomic_add_fetch(&gSumireDropped, 1, __ATOMIC_RELAXED);
++            op2_log(@"G pass skipped: colour %u (fmt %lu) %lux%lu is not a GPU texture", i, t ? (unsigned long)t->pixelFormat : 0UL, t ? (unsigned long)t->width : 0UL, t ? (unsigned long)t->height : 0UL);
+ 			return enc;
+ 		}
+ 		MTLClearColor cc = a.clearColor;
+ 		att[i] = (struct op2mtl_pass_attachment){ .texture = t->gpu, .load_action = (uint32_t)a.loadAction,
+ 		                                          .clear = { cc.red, cc.green, cc.blue, cc.alpha } };
+-		if (i == 0) {
+-			gPassScY = 0; gPassScH = 0; gPassDraws = 0; gPassVpN = 0;
+-			gPassScMinY = 0xffffffffu; gPassScMaxB = 0; gPassScN = 0;
+-			gPassLoad = (unsigned)a.loadAction;
+-			gPassClear[0] = (float)cc.red; gPassClear[1] = (float)cc.green;
+-			gPassClear[2] = (float)cc.blue; gPassClear[3] = (float)cc.alpha;
+-			gPassW = (unsigned)t->width; gPassH = (unsigned)t->height;
+-		}
+-		if (i == 0 && t->width >= 1000 && t->height >= 1000) {
+-			static unsigned sBigLogged;
+-			gBigPass = 1;
+-			if (++sBigLogged <= 10 || (sBigLogged % 300) == 0)
+-				op2_trace("F big pass %lux%lu load %lu", (unsigned long)t->width,
+-				    (unsigned long)t->height, (unsigned long)a.loadAction);
+-		}
+-		if (i == 0 && t->iosurface && t->width >= 640)
+-			captureNote(t->gpu, (unsigned)t->width, (unsigned)t->height);
++
+ 		any = YES;
+ 	}
+ 	if (!any)
+ 		return enc;
+-	/* 2026-11-17: never wait forever. One global op2mtl context means one pass at a time; WebKit's
+-	 * WebContent started a pass on one thread and, mid-pass, dispatch_sync'ed to a queue that wanted
+-	 * its own pass: deadlock, white page. After 100 ms this pass is dropped instead (draws skipped). */
+-	{
+-		int tries = 0;
+-		while (pthread_mutex_trylock(&gPassLock) != 0) {
+-			/* A dropped pass is not forgotten by CoreAnimation: it believes the
+-			 * pass rendered and will not redraw that area until another damage
+-			 * event touches it -- stale bands after app transitions. Wait a full
+-			 * second before giving up (was 100 ms), and always log a drop. */
+-			if (++tries > 1000) {
+-				op2_log(@"G pass dropped: GPU pass lock held for 1 s (pi %d stopping)", getpid());
+-				gStat.skipped++;
+-				return enc;
+-			}
+-			if (tries == 250)
+-				op2_log(@"G pass waiting: GPU pass lock busy for 250 ms");
+-			usleep(1000);
+-		}
+-	}
++    /* Inter-thread nested WebKit passes must still be bounded. */
++    uint64_t requested = mach_absolute_time();
++    while (pthread_mutex_trylock(&gPassLock) != 0) {
++        if (mach_absolute_time() - requested >= 19200000ULL) {
++            __atomic_add_fetch(&gSumireDropped, 1, __ATOMIC_RELAXED);
++            kernelLog("V39 pass dropped lock=1000ms");
++            return enc;
++        }
++        usleep(1000);
++    }
++    e->started = mach_absolute_time();
++    e->waitTicks = e->started - requested;
+ 	busyBegin("a render pass");   /* until endEncoding */
+-	if (!M.pass_begin(gMtl, att)) {
++    if (!M.pass_begin(gMtl, att)) {
++        __atomic_add_fetch(&gSumireDropped, 1, __ATOMIC_RELAXED);
+ 		busyEnd();
+ 		op2_log(@"G pass: %s", M.last_error());
+ 		pthread_mutex_unlock(&gPassLock);
+@@ -2288,24 +2348,7 @@
+ static void
+ renderEndEncoding(id self, SEL _cmd)
+ {
+-	if (gBigPass) {
+-		static unsigned sPassLogged, sPassN, sDockLogged;
+-		if (++sPassLogged <= 30 || (sPassLogged % 300) == 0)
+-			op2_trace("P big end tgt %ux%u sc %u+%u draws %u", gPassH, 0u,
+-			    gPassScY, gPassScH, gPassDraws);
+-		sPassN++;
+-		if (0)
+-			op2_trace("P cover #%u tgt %ux%u load %u clr %g,%g,%g,%g draws %u scN %u y %u..%u",
+-			    sPassN, gPassW, gPassH, gPassLoad, gPassClear[0], gPassClear[1],
+-			    gPassClear[2], gPassClear[3], gPassDraws, gPassScN,
+-			    gPassScMinY == 0xffffffffu ? 0u : gPassScMinY, gPassScMaxB);
+-		if (0) {
+-			sDockLogged++;
+-			op2_trace("P dock pass #%u tgt %ux%u sc %u+%u ok %d draws %u vp %u", sPassN, gPassW,
+-			    gPassH, gPassScY, gPassScH, gPassScH != 0, gPassDraws, gPassVpN);
+-		}
+-	}
+-	gBigPass = 0;
++
+ 	void **slot = stateOf(self);
+ 	encoderClose(slot ? (struct op2_encoder *)*slot : NULL);
+ 	struct objc_super sup = { self, class_getSuperclass(gRenderEncoderClass) };
+@@ -2328,36 +2371,15 @@
+ static void
+ encSetViewport(id self, __unused SEL _cmd, MTLViewport v)
+ {
+-	if (encOf(self)) {
+-		gPassVpN++;
+-		M.set_viewport(gMtl, v.originX, v.originY, v.width, v.height, v.znear, v.zfar);
+-		if (gBigPass && gBigVpLogged < 16) {
+-			gBigVpLogged++;
+-			op2_trace("F big viewport %g %g %g %g", v.originX, v.originY, v.width, v.height);
+-		}
+-	}
++    if (encOf(self))
++        M.set_viewport(gMtl, v.originX, v.originY, v.width, v.height, v.znear, v.zfar);
+ }
+ 
+ static void
+ encSetScissor(id self, __unused SEL _cmd, MTLScissorRect r)
+ {
+-	if (encOf(self)) {
+-		gPassScY = (unsigned)r.y; gPassScH = (unsigned)r.height;
+-		gPassScX = (unsigned)r.x; gPassScW = (unsigned)r.width;
+-		if (r.height) {
+-			gPassScN++;
+-			if ((unsigned)r.y < gPassScMinY)
+-				gPassScMinY = (unsigned)r.y;
+-			if ((unsigned)(r.y + r.height) > gPassScMaxB)
+-				gPassScMaxB = (unsigned)(r.y + r.height);
+-		}
+-		M.set_scissor(gMtl, (uint32_t)r.x, (uint32_t)r.y, (uint32_t)r.width, (uint32_t)r.height);
+-		if (gBigPass && gBigVpLogged < 16) {
+-			gBigVpLogged++;
+-			op2_trace("F big scissor %u %u %u %u", (unsigned)r.x, (unsigned)r.y,
+-			    (unsigned)r.width, (unsigned)r.height);
+-		}
+-	}
++    if (encOf(self))
++        M.set_scissor(gMtl, (uint32_t)r.x, (uint32_t)r.y, (uint32_t)r.width, (uint32_t)r.height);
+ }
+ 
+ /* a buffer that is not a GPU buffer (newBufferWithBytesNoCopy) goes in as a copy of its bytes from offset */
+@@ -2504,21 +2526,13 @@
+ 	if (!encOf(self))
+ 		return;
+ 	struct op2_texture *t = texture ? textureOf(texture) : NULL;
+-	if (st < 2 && index < 4)
++	if (gFrameTrace == 1 && st < 2 && index < 4)
+ 		gTraceTex[st][index] = texture;
+ 	if (t && t->src && t->srcUploaded != gFrameGen)
+ 		textureUploadSource(t);
+ 	if (t && t->yuv && t->iosurface)
+ 		textureUploadYUV(t);
+-	/* which textures draws sample (each distinct binding once): round g5b-11 has the ASTC wallpaper on the GPU
+-	 * but not on the screen */
+-	if (t) {
+-		struct op2_encoder *ee = encOf(self);
+-		struct op2_pipeline *pp = ee ? pipelineOf(ee->pipeline) : NULL;
+-		op2_trace("X %c%lu %lux%lu fmt %lu %s%s P%u", st ? 'f' : 'v', (unsigned long)index, (unsigned long)t->width,
+-		          (unsigned long)t->height, (unsigned long)t->pixelFormat, t->gpu ? "gpu" : "cpu",
+-		          t->src ? " bytes" : t->iosurface ? " iosurface" : "", pp ? pp->serial : 0);
+-	}
++
+ 	if (t && !t->gpu) {
+ 		static uint64_t sSeen[16];
+ 		static unsigned sSeenN;
+@@ -2631,11 +2645,9 @@
+ encDrawIndexed(id self, __unused SEL _cmd, NSUInteger prim, NSUInteger count, NSUInteger itype, id ibuf,
+                NSUInteger ioff, NSUInteger instances)
+ {
+-	gPassDraws++;
+ 	struct op2_encoder *e = encOf(self);
+ 	if (!e)
+ 		return;
+-	dockDraw(e, "idx", count);
+ 	frameTraceDraw(e, "idx", count);
+ 	if (!e->drawable) {
+ 		gStat.skipped++;
+@@ -2661,9 +2673,7 @@
+ static void
+ encDraw(id self, __unused SEL _cmd, NSUInteger prim, NSUInteger start, NSUInteger count, NSUInteger instances)
+ {
+-	gPassDraws++;
+ 	struct op2_encoder *e = encOf(self);
+-	dockDraw(e, "arr", count);
+ 	if (!e)
+ 		return;
+ 	frameTraceDraw(e, "arr", count);
+@@ -2681,66 +2691,6 @@
+ 	encDraw(self, _cmd, prim, start, count, 1);
+ }
+ 
+-/* after a commit, under gPassLock: see the frame capture comment */
+-static void
+-captureMaybe(unsigned commit)
+-{
+-	static double sinceBoot;
+-	(void)sinceBoot;
+-	if (gCapLast && msSince(gCapLast) < 40000)
+-		return;
+-	pthread_mutex_lock(&gCapLock);
+-	op2mtl_texture *t = gCapTex;
+-	unsigned w = gCapW, h = gCapH;
+-	if (t && commit != gCapCommit) {
+-		uint32_t *full = malloc((size_t)w * h * 4);
+-		unsigned hw = w / 2, hh = h / 2;
+-		uint32_t *half = malloc((size_t)hw * hh * 4);
+-		if (full && half && M.texture_read(t, 0, 0, 0, w, h, full, (size_t)w * 4)) {
+-			{
+-				unsigned lastY = 0, bands[8] = { 0 };
+-				for (unsigned y = h; y-- > 0; ) {
+-					const uint32_t *row = full + (size_t)y * w;
+-					unsigned nz = 0;
+-					for (unsigned x = 0; x < w; x += 4)
+-						if ((row[x] & 0x00ffffff) != 0)
+-							nz++;
+-					bands[y * 8 / h] += nz;
+-					if (nz && lastY == 0)
+-						lastY = y;
+-				}
+-				op2_trace("C rows: last %u of %u, bands %u/%u/%u/%u/%u/%u/%u/%u",
+-				    lastY, h, bands[0], bands[1], bands[2], bands[3],
+-				    bands[4], bands[5], bands[6], bands[7]);
+-			}
+-			for (unsigned y = 0; y < hh; y++)
+-				for (unsigned x = 0; x < hw; x++)
+-					half[y * hw + x] = full[(y * 2) * w + x * 2];
+-			char path[64];
+-			unsigned n = gCapN++ % 8;
+-			snprintf(path, sizeof path, "/private/var/tmp/op2cap-%u.bgra", n);
+-			FILE *f = fopen(path, "wb");
+-			if (f) {
+-				uint32_t hdr[4] = { 0x4332504f /* "OP2C" */, hw, hh, commit };
+-				fwrite(hdr, 1, sizeof hdr, f);
+-				fwrite(half, 4, (size_t)hw * hh, f);
+-				fflush(f);
+-				fsync(fileno(f));
+-				fclose(f);
+-				op2_trace("C capture %u: commit %u, %ux%u -> %s", n, commit, hw, hh, path);
+-			} else {
+-				op2_trace("C capture: cannot write %s (errno %d)", path, errno);
+-			}
+-		} else {
+-			op2_trace("C capture: read-back failed (%s)", full && half ? M.last_error() : "no memory");
+-		}
+-		free(full);
+-		free(half);
+-		gCapCommit = commit;
+-		gCapLast = mach_absolute_time();
+-	}
+-	pthread_mutex_unlock(&gCapLock);
+-}
+ 
+ /*
+  * V17: a slow commit+wait means CoreAnimation render thread is blocked above us. The kernel stack says
+@@ -2775,8 +2725,14 @@
+ static void
+ gpuCommit(void)
+ {
+-	pthread_mutex_lock(&gPassLock);
+-	uint64_t t0 = mach_absolute_time();
++	uint64_t queued = mach_absolute_time();
++    pthread_mutex_lock(&gPassLock);
++    uint64_t t0 = mach_absolute_time();
++    if (t0 - queued > 50 * 19200ULL) {
++        char note[112];
++        snprintf(note, sizeof note, "V39 slow %.16s commit_lock=%llu:%llu", getprogname(), queued, t0);
++        kernelLog(note);
++    }
+ 	busyBegin("commit + wait");
+ 	uint64_t fence = M.commit(gMtl);
+ 	uint64_t submittedAt = mach_absolute_time();
+@@ -2804,12 +2760,9 @@
+ 		         gStat.waitMs / gStat.commits, gStat.maxMs);
+ 		kernelLog(line);
+ 		gStat.maxMs = 0;
+-	}
+-	/* from 45 s after the first GPU commit: earlier frames are the white boot screen (rounds fable-16..18), and an
+-	 * idle lock screen commits about once a minute, so a commit count never got there (round fable-19) */
+-	static uint64_t sFirstCommitAt;
+-	if (!sFirstCommitAt)
+-		sFirstCommitAt = mach_absolute_time();
++        sumireReportPSO();
++	}
++
+ 	/* from commit 1000: the home screen with its dock (round fable-27 was there by commit 1282) */
+ 	if (gFrameTraceOn == 1 && gFrameTrace == 2 && gFrameTraceN == 0 && gStat.commits >= 1000) {
+ 		gFrameTraceOn = 2;
+@@ -2820,8 +2773,6 @@
+ 		gFrameTrace = 2;
+ 		op2_trace("F end: 300 draws by commit %u, %u skipped", gStat.commits, gStat.skipped);
+ 	}
+-	if (done && msSince(sFirstCommitAt) > 45000)
+-		captureMaybe(gStat.commits);
+ 	pthread_mutex_unlock(&gPassLock);
+ }
+ 

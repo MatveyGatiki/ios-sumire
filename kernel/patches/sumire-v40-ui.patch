@@ -1,0 +1,430 @@
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -1477,6 +1477,61 @@
+ }
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
++/* Lab v40: retain /var ordering even while the card is lent to a root
++ * read.  Every /var operation and *every* barrier takes the outer lock
++ * before the card lock.  On this build minor 0 is a disjoint RO volume.
++ * There is no command in progress at a yield point.  CMD24 completion,
++ * errors, retries, RMW, and cache flush handling are unchanged. */
++static lck_mtx_t *sumire_var_order;
++static unsigned sumire_root_waiters, sumire_root_priority = 1;
++static uint64_t sumire_root_busy, sumire_root_queue, sumire_root_peak;
++static uint64_t sumire_write_busy, sumire_write_peak, sumire_lent_ticks;
++static unsigned sumire_lent_count, sumire_root_count;
++unsigned sumire_io_priority(unsigned mode);
++unsigned
++sumire_io_priority(unsigned mode)
++{
++    if (mode == 'R' || mode == 'N')
++        __atomic_store_n(&sumire_root_priority, mode == 'R', __ATOMIC_RELAXED);
++    return sumire_var_order && __atomic_load_n(&sumire_root_priority, __ATOMIC_RELAXED);
++}
++
++static inline void
++sumire_io_lend(uint32_t done, uint32_t request_bytes, uint64_t *lent)
++{
++    if (!sumire_var_order || !done || done >= request_bytes || (done & 4095u) ||
++        !__atomic_load_n(&sumire_root_priority, __ATOMIC_RELAXED) ||
++        !__atomic_load_n(&sumire_root_waiters, __ATOMIC_RELAXED))
++        return;
++    uint64_t before = ml_get_timebase();
++    /* XNU returns immediately if the other thread has not blocked yet. */
++    lck_mtx_yield(op2_emmc_lock);
++    uint64_t delta = ml_get_timebase() - before;
++    *lent += delta;
++    __atomic_fetch_add(&sumire_lent_count, 1, __ATOMIC_RELAXED);
++    __atomic_fetch_add(&sumire_lent_ticks, delta, __ATOMIC_RELAXED);
++}
++
++static void
++sumire_io_detail(bool root, bool read, uint64_t busy, uint64_t wait)
++{
++    uint64_t *peak;
++    if (root) {
++        __atomic_fetch_add(&sumire_root_busy, busy, __ATOMIC_RELAXED);
++        __atomic_fetch_add(&sumire_root_count, 1, __ATOMIC_RELAXED);
++        __atomic_fetch_add(&sumire_root_queue, wait, __ATOMIC_RELAXED);
++        peak = &sumire_root_peak;
++    } else if (!read) {
++        __atomic_fetch_add(&sumire_write_busy, busy, __ATOMIC_RELAXED);
++        peak = &sumire_write_peak;
++    } else {
++        return;
++    }
++    /* Peak is queueing time only, unlike max_us (total time). */
++    if (wait > __atomic_load_n(peak, __ATOMIC_RELAXED))
++        __atomic_store_n(peak, wait, __ATOMIC_RELAXED);
++}
++
+ /* One writer under op2_emmc_lock. Never make the framebuffer wait for storage.
+  * Totals sampled across a boundary can differ by a single in-flight request. */
+ static uint64_t sumire_read_bytes, sumire_write_bytes, sumire_busy_ticks;
+@@ -1493,7 +1548,14 @@
+ 	uint64_t busy = TAKE(sumire_busy_ticks), queue = TAKE(sumire_queue_ticks);
+ 	uint64_t peak = TAKE(sumire_longest_ticks);
+ 	unsigned n = TAKE(sumire_io_count), errors = TAKE(sumire_io_errors);
++    uint64_t rb = TAKE(sumire_root_busy), rq = TAKE(sumire_root_queue), rp = TAKE(sumire_root_peak);
++    uint64_t wb = TAKE(sumire_write_busy), wp = TAKE(sumire_write_peak), lt = TAKE(sumire_lent_ticks);
++    unsigned nl = TAKE(sumire_lent_count), nr = TAKE(sumire_root_count);
+ #undef TAKE
++    if (report)
++        printf("Sumire IO2 tick=%llu prio=%u root_n=%u root_us=%llu wait_us=%llu peak_us=%llu write_us=%llu wqmax_us=%llu yield=%u lent_us=%llu\n",
++            tick, sumire_io_priority(0), nr, rb * 10 / 192, rq * 10 / 192, rp * 10 / 192,
++            wb * 10 / 192, wp * 10 / 192, nl, lt * 10 / 192);
+ 	if (report)
+ 		printf("Sumire IO tick=%llu n=%u rd=%llu wr=%llu busy_us=%llu queue_us=%llu max_us=%llu err=%u mhz=%u temp=%d limit=%d\n",
+ 		    tick, n, rd, wr, busy * 10 / 192, queue * 10 / 192, peak * 10 / 192, errors,
+@@ -1501,15 +1563,16 @@
+ }
+ 
+ static void
+-sumire_record_io(uint64_t queued, uint64_t locked, bool read, uint32_t bytes, int error)
+-{
+-	uint64_t now = ml_get_timebase();
++sumire_record_io(uint64_t queued, uint64_t locked, bool read, uint32_t bytes, int error, bool root, uint64_t lent)
++{
++    uint64_t now = ml_get_timebase();
++    sumire_io_detail(root, read, now - locked - lent, locked - queued);
+ 	__atomic_fetch_add(&sumire_io_count, 1, __ATOMIC_RELAXED);
+ 	if (error)
+ 		__atomic_fetch_add(&sumire_io_errors, 1, __ATOMIC_RELAXED);
+ 	else
+ 		__atomic_fetch_add(read ? &sumire_read_bytes : &sumire_write_bytes, bytes, __ATOMIC_RELAXED);
+-	__atomic_fetch_add(&sumire_busy_ticks, now - locked, __ATOMIC_RELAXED);
++	__atomic_fetch_add(&sumire_busy_ticks, now - locked - lent, __ATOMIC_RELAXED);
+ 	__atomic_fetch_add(&sumire_queue_ticks, locked - queued, __ATOMIC_RELAXED);
+ 	if (now - queued > __atomic_load_n(&sumire_longest_ticks, __ATOMIC_RELAXED))
+ 		__atomic_store_n(&sumire_longest_ticks, now - queued, __ATOMIC_RELAXED);
+@@ -1630,11 +1693,21 @@
+ 	}
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
+-    uint64_t queued = ml_get_timebase();
++    uint64_t queued = ml_get_timebase(), lent = 0;
++    bool read = (buf_flags(bp) & B_READ) != 0;
++    bool root = !op2_emmc_writable && minor(dev) == 0 && read;
++    if (sumire_var_order) {
++        if (root)
++            __atomic_fetch_add(&sumire_root_waiters, 1, __ATOMIC_RELAXED);
++        else
++            lck_mtx_lock(sumire_var_order);
++    }
+ #endif
+     if (op2_emmc_lock) lck_mtx_lock(op2_emmc_lock);
+ #if defined(ARM64_BOARD_SUMIRE)
+     uint64_t locked = ml_get_timebase();
++    if (sumire_var_order && root)
++        __atomic_fetch_sub(&sumire_root_waiters, 1, __ATOMIC_RELAXED);
+ #endif
+     for (uint32_t done_bytes = 0; done_bytes < count; done_bytes += EMMC_SECTOR_SIZE) {
+ 		uint64_t lba = first_block + ((off + done_bytes) / EMMC_SECTOR_SIZE);
+@@ -1777,14 +1850,22 @@
+ 				    (unsigned long long)op2_emmc_write_blocks, (unsigned long long)lba);
+ 			}
+ 		}
+-		buf_setresid(bp, count - (done_bytes + chunk));
+-	}
++        buf_setresid(bp, count - (done_bytes + chunk));
++#if defined(ARM64_BOARD_SUMIRE)
++        if (!read && minor(dev) == 1)
++            sumire_io_lend(done_bytes + chunk, count, &lent);
++#endif
++    }
+ #if defined(ARM64_BOARD_SUMIRE)
+     if (!error && minor(dev) == 0 && !op2_emmc_writable && (buf_flags(bp) & B_READ))
+         sumire_metal_read(off, count, vaddr);
+-    sumire_record_io(queued, locked, (buf_flags(bp) & B_READ) != 0, count, error);
++    sumire_record_io(queued, locked, read, count, error, root, lent);
+ #endif
+     if (op2_emmc_lock) lck_mtx_unlock(op2_emmc_lock);
++#if defined(ARM64_BOARD_SUMIRE)
++    if (sumire_var_order && !root)
++        lck_mtx_unlock(sumire_var_order);
++#endif
+     buf_unmap(bp);
+ 
+ done:
+@@ -1816,9 +1897,11 @@
+ 	case DKIOCSYNCHRONIZECACHE: {
+ 		if (!op2_emmc_lock)
+ 			return ENXIO;
+-		lck_mtx_lock(op2_emmc_lock);
+-		int error = op2_emmc_flush_cache();
+-		lck_mtx_unlock(op2_emmc_lock);
++        if (sumire_var_order) lck_mtx_lock(sumire_var_order);
++        lck_mtx_lock(op2_emmc_lock);
++        int error = op2_emmc_flush_cache();
++        lck_mtx_unlock(op2_emmc_lock);
++        if (sumire_var_order) lck_mtx_unlock(sumire_var_order);
+ 		return error;
+ 	}
+ #endif
+@@ -2108,6 +2191,15 @@
+ 		return error;
+ 	}
+ 
++#if defined(ARM64_BOARD_SUMIRE)
++    int lab = 0;
++    PE_parse_boot_argn("sumire_stack", &lab, sizeof(lab));
++    if (lab == 4 && sumire_var_ready && !op2_emmc_writable && op2_emmc_lock &&
++        op2_emmc.nblocks == SUMIRE_VAR_START_BLOCK) {
++        sumire_var_order = lck_mtx_alloc_init(op2_emmc_grp, LCK_ATTR_NULL);
++        printf("Sumire IO2: root-priority=%u quantum=4096\n", sumire_io_priority(0));
++    }
++#endif
+ 	op2_emmc.bmajor = bdevsw_add(-1, &op2_emmc_bdevsw);
+ 	if (op2_emmc.bmajor < 0) {
+ 		printf("OP2 eMMC: bdevsw_add failed\n");
+--- a/bsd/dev/op2_usb.c
++++ b/bsd/dev/op2_usb.c
+@@ -216,7 +216,7 @@
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
+ /* Only when no terminal owns the port and sumire_stack=4 is requested.
+- * Accept five fixed, newline-free tags. Never forward a diagnostic tag
++ * Accept nine fixed, newline-free tags. Never forward a diagnostic tag
+  * to the tty or interpret the payload as a command line. */
+ extern void sumire_ui_mode(unsigned command);
+ static int sumire_tags;
+@@ -230,7 +230,8 @@
+ 		return;
+ 	}
+ 	pos = c == '@' ? 1 : 0;
+-	if (c == 'A' || c == 'B' || c == 'M' || c == 'Q' || c == 'S')
++	if (c == 'A' || c == 'B' || c == 'M' || c == 'Q' || c == 'S' ||
++	    c == 'R' || c == 'N' || c == 'C' || c == 'D')
+ 		sumire_ui_mode(c);
+ }
+ #endif
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -822,7 +822,7 @@
+     int stackMode = 0;
+     PE_parse_boot_argn("sumire_stack", &stackMode, sizeof(stackMode));
+     fLab = (stackMode == 4);
+-    if (fLab) IOLog("Sumire v39: display lab, B filter=1 samples=1\n");
++    if (fLab) IOLog("Sumire v40: display lab, A filter=0 samples=1\n");
+ 	fVsync->setTimeoutUS(OP2_FB_VSYNC_US);
+ 
+ 	IOLog("OP2 FB: fPixels=0x%lx fPhys=0x%llx %ux%u stride=%u\n",
+@@ -989,11 +989,102 @@
+ }
+ #endif
+ #if defined(ARM64_BOARD_SUMIRE)
++extern "C" unsigned sumire_io_priority(unsigned mode);
+ extern "C" void sumire_io_window(uint64_t tick, bool report);
+ #endif
+-/* Commands can change only timing of a suspect frame or the sampler.
++/* Only fixed local timing and sampling options.
+  * No input injection, no arbitrary arguments, no new device node. */
+-static unsigned sumire_filter = 1, sumire_samples = 1;
++/* Workloop only. Compare a small grid before and after copying. Record
++ * counts, never colors, locations, or fingerprints in the log. The screen
++ * is sampled at 23-pixel block boundaries (sp[0] -> dp[0]). */
++enum { SUMIRE_COLS = 14, SUMIRE_ROWS = 24, SUMIRE_POINTS = SUMIRE_COLS * SUMIRE_ROWS };
++struct SumireGrid {
++    uint32_t rgb[SUMIRE_POINTS];
++    uint32_t swap, target;
++    uint64_t tick;
++};
++static SumireGrid sumire_build, sumire_prev, sumire_prev2;
++static unsigned sumire_checked, sumire_changed, sumire_returns, sumire_large;
++static unsigned sumire_barrier, sumire_done_wait, sumire_late_wait;
++static uint64_t sumire_copy_time;
++
++static void
++sumire_grid(uintptr_t base, uint32_t pitch, const uint32_t *ymap,
++    uint32_t swap, uint32_t target, bool after)
++{
++    unsigned diff = 0, j = 0;
++    for (unsigned iy = 0; iy < SUMIRE_ROWS; ++iy) {
++        unsigned y = ymap[iy * 80 + 40];
++        uintptr_t line = base + (uint64_t)y * pitch;
++        for (unsigned ix = 0; ix < SUMIRE_COLS; ++ix) {
++            unsigned x = ((ix * 54 + 27) / SUMIRE_COLS) * 23;
++            uintptr_t p = line + 4 * x;
++            if (after) {
++                __asm__ volatile("dc civac, %0" :: "r"(p) : "memory");
++            } else {
++                sumire_build.rgb[j++] = *(volatile uint32_t *)p & 0xffffff;
++            }
++        }
++    }
++    if (!after) {
++        sumire_build.swap = swap;
++        sumire_build.target = target;
++        return;
++    }
++    __asm__ volatile("dsb sy" ::: "memory");
++    for (unsigned iy = 0; iy < SUMIRE_ROWS; ++iy) {
++        const volatile uint32_t *line = (const volatile uint32_t *)(base + (uint64_t)ymap[iy * 80 + 40] * pitch);
++        for (unsigned ix = 0; ix < SUMIRE_COLS; ++ix) {
++            unsigned x = ((ix * 54 + 27) / SUMIRE_COLS) * 23;
++            if ((line[x] & 0xffffff) != sumire_build.rgb[j++])
++                ++diff;
++        }
++    }
++    ++sumire_checked;
++    if (diff && (++sumire_changed < 10 || !(sumire_changed % 60)))
++        IOLog("Sumire race tick=%llu swap=%u target=%u changes=%u n=%u\n",
++            mach_absolute_time(), swap, target, diff, sumire_changed);
++}
++
++static inline unsigned
++sumire_luma(uint32_t rgb)
++{
++    return ((rgb & 255) + 2 * ((rgb >> 8) & 255) + (rgb >> 16)) >> 2;
++}
++
++static void
++sumire_delivered(uint32_t swap, uint64_t now)
++{
++    if (!swap || swap != sumire_build.swap) {
++        sumire_build.swap = sumire_prev.swap = sumire_prev2.swap = 0;
++        return;
++    }
++    sumire_build.tick = now;
++    if (sumire_prev.swap && now - sumire_prev.tick <= 250 * 19200ULL) {
++        unsigned large = 0, back = 0;
++        for (unsigned j = 0; j < SUMIRE_POINTS; ++j) {
++            int a = sumire_luma(sumire_prev.rgb[j]);
++            int b = sumire_luma(sumire_build.rgb[j]);
++            if (a - b > 55 || b - a > 55) {
++                ++large;
++                int c = sumire_luma(sumire_prev2.rgb[j]);
++                if (b - c <= 10 && c - b <= 10)
++                    ++back;
++            }
++        }
++        if (large >= SUMIRE_POINTS / 5) ++sumire_large;
++        if (sumire_prev2.swap && now - sumire_prev2.tick <= 250 * 19200ULL &&
++            back >= SUMIRE_POINTS / 5 && (++sumire_returns <= 12 || !(sumire_returns % 30)))
++            IOLog("Sumire ABA tick=%llu swaps=%u/%u/%u targets=%u/%u/%u back=%u n=%u\n",
++                now, sumire_prev2.swap, sumire_prev.swap, swap, sumire_prev2.target,
++                sumire_prev.target, sumire_build.target, back, sumire_returns);
++    }
++    sumire_prev2 = sumire_prev;
++    sumire_prev = sumire_build;
++    sumire_build.swap = 0;
++}
++
++static unsigned sumire_filter, sumire_samples = 1;
+ extern "C" void sumire_ui_mode(unsigned command);
+ void sumire_ui_mode(unsigned command)
+ {
+@@ -1004,11 +1095,21 @@
+     case 'B': __atomic_store_n(&sumire_filter, 1, __ATOMIC_RELAXED); break;
+     case 'Q': __atomic_store_n(&sumire_samples, 0, __ATOMIC_RELAXED); break;
+     case 'S': __atomic_store_n(&sumire_samples, 1, __ATOMIC_RELAXED); break;
++    case 'C': __atomic_store_n(&sumire_barrier, 1, __ATOMIC_RELAXED); break;
++    case 'D': __atomic_store_n(&sumire_barrier, 0, __ATOMIC_RELAXED); break;
++    case 'N': case 'R':
++#if defined(ARM64_BOARD_SUMIRE)
++        (void)sumire_io_priority(command);
++#endif
++        break;
+     case 'M': break;
+     default: return;
+     }
+-    IOLog("Sumire UI mark=%c tick=%llu filter=%u samples=%u\n", (int)command, mach_absolute_time(),
+-        __atomic_load_n(&sumire_filter, __ATOMIC_RELAXED), __atomic_load_n(&sumire_samples, __ATOMIC_RELAXED));
++#if defined(ARM64_BOARD_SUMIRE)
++    IOLog("Sumire UI mark=%c tick=%llu filter=%u samples=%u prio=%u copywait=%u\n", (int)command, mach_absolute_time(),
++        __atomic_load_n(&sumire_filter, __ATOMIC_RELAXED), __atomic_load_n(&sumire_samples, __ATOMIC_RELAXED),
++        sumire_io_priority(0), __atomic_load_n(&sumire_barrier, __ATOMIC_RELAXED));
++#endif
+ }
+ 
+ extern "C" void sumire_fb_note_input(unsigned key, bool down, uint64_t stamp);
+@@ -1060,9 +1161,13 @@
+     if (!fPowerOff && !fNeedBlank && fWakeAt && now >= fWakeAt) {
+         wake = fWakeAt;
+         fWakeAt = 0;
+-        fLightAt = now + 18 * 19200ULL;
++        /* Never re-arm darkness once the 250 ms backstop has elapsed.
++         * Expediting a wake can only move the deadline earlier. */
++        uint64_t ready = now + 18 * 19200ULL;
++        if (ready < fLightAt) fLightAt = ready;
+     }
+     IOLockUnlock(fLock);
++    if (fLab) sumire_delivered(id, now);
+     if (first)
+         IOLog("Sumire kick id=%u swap=%u tick=%llu dt_us=%llu\n", seq, id, now, (now - start) * 10 / 192);
+     if (wake)
+@@ -1217,6 +1322,12 @@
+     if (fb->fLab && (started || elapsed)) {
+         sumire_io_window(now, elapsed != 0);
+         if (elapsed)
++            IOLog("Sumire pixels tick=%llu checked=%u changed=%u large=%u aba=%u copywait=%u waited=%u late=%u copy_us=%llu\n",
++                now, sumire_checked, sumire_changed, sumire_large, sumire_returns,
++                __atomic_load_n(&sumire_barrier, __ATOMIC_RELAXED),
++                __atomic_load_n(&sumire_done_wait, __ATOMIC_RELAXED),
++                __atomic_load_n(&sumire_late_wait, __ATOMIC_RELAXED), sumire_copy_time * 10 / 192);
++        if (elapsed)
+             IOLog("Sumire frames tick=%llu id=%u merged=%u thin=%u held=%u replaced=%u filter=%u\n",
+                 now, action, merged, fb->fThin, fb->fHeld, fb->fReplaced,
+                 __atomic_load_n(&sumire_filter, __ATOMIC_RELAXED));
+@@ -1271,6 +1382,7 @@
+     IOLockUnlock(fLock);
+     if (blank) {
+         fFlipPending = fShortHold = fGoodBottom = false;
++        if (fLab) sumire_delivered(0, now);
+         if (op2_fb_last_kick && now - op2_fb_last_kick < OP2_FB_MIN_KICK_TICKS) {
+             if (fPresentNow) fPresentNow->setTimeoutUS(16000);
+             return;
+@@ -1598,8 +1710,27 @@
+     if (first)
+         IOLog("Sumire submit id=%u swap=%u tick=%llu dt_us=%llu\n", seq, id, submitted, (submitted - start) * 10 / 192);
+     if (fPresentNow != NULL && fFlushTicks <= 1) {
+-		fPresentNow->setTimeoutUS(1);
+-	}
++        fPresentNow->setTimeoutUS(1);
++        /* In v39 SwapWait almost never slept. C is a bounded diagnostic
++         * wait for the workloop's copy, not for a GPU command or for DSI.
++         * D restores the normal asynchronous return. Never wait in gate. */
++        if (fLab && id && fDoubleBuffer && __atomic_load_n(&sumire_barrier, __ATOMIC_RELAXED) &&
++            !fWorkLoop->inGate()) {
++            uint64_t deadline = 0;
++            clock_interval_to_deadline(18, kMillisecondScale, &deadline);
++            IOLockLock(fLock);
++            if (!fPowerOff && (int32_t)(id - fCompletedSwapID) > 0) {
++                __atomic_add_fetch(&sumire_done_wait, 1, __ATOMIC_RELAXED);
++                while (!fPowerOff && (int32_t)(id - fCompletedSwapID) > 0) {
++                    if (IOLockSleepDeadline(fLock, &fCompletedSwapID, deadline, THREAD_UNINT) == THREAD_TIMED_OUT) {
++                        __atomic_add_fetch(&sumire_late_wait, 1, __ATOMIC_RELAXED);
++                        break;
++                    }
++                }
++            }
++            IOLockUnlock(fLock);
++        }
++    }
+ }
+ 
+ /*
+@@ -2087,7 +2218,10 @@
+ 					maps_ready = true;
+ 				}
+ 				uint64_t last_retina = (uint64_t)s->offset + (uint64_t)2207 * s->bytesPerRow + (uint64_t)1242 * 4;
+-				if (s->memory != NULL && last_retina <= s->memory->getLength()) {
++                if (s->memory != NULL && last_retina <= s->memory->getLength()) {
++                    bool sample = fLab && fullGPU && fHeight == 1920 && fWidth == 1080;
++                    if (sample)
++                        sumire_grid(src + s->offset, s->bytesPerRow, sy_map, get32(rec, 0x40), target_id, false);
+ 					uint64_t t0 = mach_absolute_time();
+ 					for (int32_t y = 0; y < (int32_t)fHeight; y++) {
+ 						uint32_t sy_coord = sy_map[y];
+@@ -2136,6 +2270,10 @@
+ 						}
+ 					}
+ 					{
++                        if (sample) {
++                            sumire_copy_time += mach_absolute_time() - t0;
++                            sumire_grid(src + s->offset, s->bytesPerRow, sy_map, get32(rec, 0x40), target_id, true);
++                        }
+ 						static uint32_t sDstBandLogged = 0;
+ 						if (++sDstBandLogged <= 3 || (sDstBandLogged % 600) == 0) {
+ 							uint32_t db[OP2_FB_BANDS];

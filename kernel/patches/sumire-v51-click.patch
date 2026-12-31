@@ -1,0 +1,37 @@
+--- a/bsd/kern/kdebug.c
++++ b/bsd/kern/kdebug.c
+@@ -1708,12 +1708,31 @@
+     extern uint64_t sumire_bottom_stroke(void);
+     uint64_t stroke=sumire_bottom_stroke();
+     if (now<stroke || now-stroke>650*19200ULL) stroke=0;
+-    uint64_t pair[3]={edge,edge && (value>>10)==edge ? (value&1023) : 1001,stroke};
+-    size_t n=!strcmp(p->p_comm,"SpringBoard") ? sizeof(pair) : 2*sizeof(uint64_t);
++    extern bool sumire_panel_dark(void);
++    bool spring=!strcmp(p->p_comm,"SpringBoard");
++    uint64_t pair[4]={edge,edge && (value>>10)==edge ? (value&1023) : 1001,
++                      stroke,spring && sumire_panel_dark() ? 1ULL : 0ULL};
++    size_t n=spring ? sizeof(pair) : 2*sizeof(uint64_t);
+     return SYSCTL_OUT(req,pair,n);
+ }
+ SYSCTL_PROC(_kern, OID_AUTO, sumire_click, CTLTYPE_OPAQUE|CTLFLAG_RD|CTLFLAG_LOCKED,
+-    0,0,s48_info,"S,sumire_click","Sumire v49 short key, readback and bottom stroke");
++    0,0,s48_info,"S,sumire_click","Sumire v51 short key, readback, stroke and blank");
++static int
++s51_stills SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++    if (req->newptr) return EPERM;
++    if (!sumire_audio_lab_enabled()) return ENOENT;
++    struct proc *p=current_proc();
++    if (!p || strcmp(p->p_comm,"Preferences")) return EPERM;
++    uint32_t stills_version=51;
++    static unsigned announced;
++    if (__atomic_fetch_add(&announced,1u,__ATOMIC_RELAXED)<4)
++        printf("Sumire stills ready tick=%llu\n",mach_absolute_time());
++    return SYSCTL_OUT(req,&stills_version,sizeof(stills_version));
++}
++SYSCTL_PROC(_kern, OID_AUTO, sumire_stills, CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED,
++    0,0,s51_stills,"I","Sumire built-in stills UI version");
+ #endif
+ 
+ /*

@@ -1,0 +1,11 @@
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -2408,7 +2408,7 @@
+             static unsigned observed[4][2][3][3];
+             unsigned outcome=error==0 ? 0 : error==ERANGE ? 1 : 2;
+             if (__atomic_fetch_add(&observed[target][!forself][kind][outcome],1u,__ATOMIC_RELAXED)<4)
+-                printf("Sumire v70 request app=%u service=%u kind=%u err=%d\n",target,!forself,kind,error);
++                printf("Sumire v71 request app=%u service=%u kind=%u err=%d\n",target,!forself,kind,error);
+         }
+     }
+     /* Result codes only, from framework lookups by tccd or the process

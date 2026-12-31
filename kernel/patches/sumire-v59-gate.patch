@@ -1,0 +1,34 @@
+--- a/bsd/kern/kdebug.c
++++ b/bsd/kern/kdebug.c
+@@ -1720,6 +1720,7 @@
+ /* Read-only gate for the mobile AudioQueue probe. Allow three seconds
+  * after the UI starts presenting, independent of any gesture. */
+ static uint64_t s58_ready_at;
++static unsigned s59_tone_seen;
+ void sumire_tone_ready(void);
+ void
+ sumire_tone_ready(void)
+@@ -1734,9 +1735,13 @@
+     if (req->newptr) return EPERM;
+     if (!sumire_audio_lab_enabled()) return ENOENT;
+     struct proc *p=current_proc();
+-    if (!p || strcmp(p->p_comm,"sumiretone")) return EPERM;
++    if (!p) return EPERM;
++    bool spring=!strcmp(p->p_comm,"SpringBoard");
++    if (!spring && strcmp(p->p_comm,"sumiretone")) return EPERM;
+     uint64_t at=__atomic_load_n(&s58_ready_at,__ATOMIC_ACQUIRE);
+     uint32_t value=at && mach_absolute_time()>=at ? 58 : 0;
++    if (spring && __atomic_load_n(&s59_tone_seen,__ATOMIC_ACQUIRE))
++        value=1;
+     return SYSCTL_OUT(req,&value,sizeof(value));
+ }
+ SYSCTL_PROC(_kern, OID_AUTO, sumire_tone, CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED,
+@@ -1778,6 +1783,8 @@
+                                               uap->arg4==0xffffffffULL)) &&
+                      p && !strcmp(p->p_comm,"sumiretone") && sumire_audio_lab_enabled())) {
+         static unsigned events;
++        if (uap->arg2==1)
++            __atomic_store_n(&s59_tone_seen,1u,__ATOMIC_RELEASE);
+         if (__atomic_fetch_add(&events,1u,__ATOMIC_RELAXED)<24)
+             printf("Sumire tone tick=%llu step=%u status=%d value=%u\n",
+                    mach_absolute_time(),(unsigned)uap->arg2,(int32_t)uap->arg3,(unsigned)uap->arg4);

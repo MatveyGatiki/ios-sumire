@@ -1,0 +1,39 @@
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -2203,16 +2203,23 @@
+ 		/* Compare normal metadata requests during the read-only lab run.
+ 		 * Never emit the blob, token, path, user ID or process ID. */
+ 		extern bool sumire_audio_lab_enabled(void);
+-		unsigned s58_app=3, s58_from=0, s58_state=0;
++		unsigned s58_app=4, s58_from=0, s58_state=0;
+ 		if (sumire_audio_lab_enabled()) {
+-			static unsigned reported[3][3];
++			static unsigned reported[4][3];
++			/* Compare length only with the offline 16H81 metadata.
++			 * No bytes, lengths or user identifiers in the log. */
++			static const unsigned expected[4]={4476,24877,2482,881};
+ 			unsigned app = !strcmp(pt->p_comm,"MobileSlideShow") ? 0 :
+ 			    !strcmp(pt->p_comm,"Preferences") ? 1 :
+-			    !strcmp(pt->p_comm,"assetsd") ? 2 : 3;
++			    !strcmp(pt->p_comm,"assetsd") ? 2 :
++			    !strcmp(pt->p_comm,"PhotosWidget") ? 3 : 4;
+ 			unsigned from = forself ? 0 : !strcmp(current_proc()->p_comm,"tccd") ? 1 : 2;
+-			if (app < 3 && __atomic_fetch_add(&reported[app][from],1u,__ATOMIC_RELAXED) < 4) {
++			if (app < 4 && __atomic_fetch_add(&reported[app][from],1u,__ATOMIC_RELAXED) < 4) {
+ 				unsigned state = error ? 0 : (!start || !length) ? 1 :
+ 				    usize < length ? 2 : 3;
++				if (state==3)
++					printf("Sumire metasize app=%u from=%u match=%u\n",
++					    app,from,(unsigned)(length==expected[app]));
+ 				s58_app=app;
+ 				s58_from=from;
+ 				s58_state=state;
+@@ -2226,7 +2233,7 @@
+ 
+ 		error = csops_copy_token(start, length, usize, uaddr);
+ #if defined(ARM64_BOARD_SUMIRE)
+-		if (s58_app<3)
++		if (s58_app<4)
+ 			printf("Sumire metacopy app=%u from=%u state=%u err=%d\n",
+ 			    s58_app,s58_from,s58_state,error);
+ #endif

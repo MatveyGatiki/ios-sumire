@@ -1,0 +1,23 @@
+--- a/bsd/kern/kdebug.c
++++ b/bsd/kern/kdebug.c
+@@ -1748,6 +1748,20 @@
+ {
+ 	int err;
+ #if defined(ARM64_BOARD_SUMIRE)
++    /* PCM windows from the development HAL. Count complete frames only.
++     * No sample bytes, application names or buffers cross this interface. */
++    if (__improbable(uap->code == 0x2104b458u && uap->arg1 == 0x534d3536u &&
++                     (uap->arg2 & 1u) && uap->arg2 <= 1023u &&
++                     (!uap->arg3 || (uap->arg2 & 8u)) && uap->arg3 <= 48000u*60u &&
++                     uap->arg4 <= uap->arg3 && p && !strcmp(p->p_comm,"mediaserverd") &&
++                     sumire_audio_lab_enabled())) {
++        static unsigned windows;
++        if (__atomic_load_n(&windows, __ATOMIC_RELAXED) < 40 &&
++            __atomic_fetch_add(&windows, 1u, __ATOMIC_RELAXED) < 40)
++            printf("Sumire PCM tick=%llu flags=%u frames=%u nonzero=%u\n",
++                mach_absolute_time(), (unsigned)uap->arg2, (unsigned)uap->arg3, (unsigned)uap->arg4);
++    }
++
+     /* One numeric Audio driver diagnostic in the volatile test profile.
+      * No payload strings. This does not enable system tracing or alter
+      * kdebug filters, return values or event delivery. */

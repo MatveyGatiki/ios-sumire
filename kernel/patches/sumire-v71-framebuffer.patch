@@ -1,0 +1,40 @@
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -824,7 +824,7 @@
+     PE_parse_boot_argn("sumire_stack", &stackMode, sizeof(stackMode));
+     fLab = (stackMode == 4);
+     if (fLab) s45_mmcc=mmcc;
+-    if (fLab) IOLog("Sumire v70: display lab, A filter=0 samples=1 pace=V read=W tx=F use=I check=X panel=E sync=1\n");
++    if (fLab) IOLog("Sumire v71: display lab, A filter=0 samples=1 pace=V read=W tx=F use=I check=X panel=E sync=1\n");
+ 	fVsync->setTimeoutUS(OP2_FB_VSYNC_US);
+ 
+ 	IOLog("OP2 FB: fPixels=0x%lx fPhys=0x%llx %ux%u stride=%u\n",
+@@ -4326,6 +4326,18 @@
+ 	return op2_fb_last_nz;
+ }
+ 
++#if defined(ARM64_BOARD_SUMIRE)
++/* Флаг меняется внутри существующей секции, защищённой fLock.
++ * Тепловой поток не должен ждать блокировку дисплея. */
++static unsigned s71_sleep;
++extern "C" int sumire_panel_asleep(void);
++extern "C" int
++sumire_panel_asleep(void)
++{
++    return __atomic_load_n(&s71_sleep, __ATOMIC_ACQUIRE) != 0;
++}
++#endif
++
+ extern "C" bool op2_fb_is_power_off(void);
+ extern "C" uint64_t op2_fb_get_last_kick(void);
+ 
+@@ -4659,6 +4671,9 @@
+             bool change = off != fFB->fPowerOff;
+             if (change) {
+                 fFB->fPowerOff = off;
++#if defined(ARM64_BOARD_SUMIRE)
++                if (fFB->fLab) __atomic_store_n(&s71_sleep, (unsigned)off, __ATOMIC_RELEASE);
++#endif
+                 if (fFB->fLab) {
+                     s48_edge(0,false,tick,false);
+                     s49_motion(false,false,0,0,tick,false);

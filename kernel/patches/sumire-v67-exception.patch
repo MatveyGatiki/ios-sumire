@@ -1,0 +1,38 @@
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -664,6 +664,9 @@
+     if (n>16) n=16;
+     char line[252];
+     int k=snprintf(line,sizeof(line),
++        kind==7 ? "Sumire calcthrow tick=%llu slide=%x code=%u n=%u bt:" :
++        kind==8 ? "Sumire contactsthrow tick=%llu slide=%x code=%u n=%u bt:" :
++        kind==9 ? "Sumire stocksthrow tick=%llu slide=%x code=%u n=%u bt:" :
+         kind==6 ? "Sumire itunesthrow tick=%llu slide=%x code=%u n=%u bt:" :
+         kind==5 ? "Sumire widgetthrow tick=%llu slide=%x code=%u n=%u bt:" :
+         kind==4 ? "Sumire mediathrow tick=%llu slide=%x code=%u n=%u bt:" :
+@@ -676,13 +679,13 @@
+     printf("%s\n",line);
+ }
+ 
+-/* SIGABRT from Preferences, SpringBoard, Photos, assetsd, mediaserverd, PhotosWidget or itunescloudd. The current thread is not necessarily t0.
++/* SIGABRT from Preferences, SpringBoard, Photos, assetsd, mediaserverd, PhotosWidget, itunescloudd and the three 16H81 test apps. The current thread is not necessarily t0.
+  * Bound the walk and emit only return addresses, never exception text. */
+ void sumire_ui_abort(unsigned kind);
+ void
+ sumire_ui_abort(unsigned kind)
+ {
+-    static unsigned reports[7];
++    static unsigned reports[10];
+     if (kind>=sizeof(reports)/sizeof(reports[0]) || __atomic_fetch_add(&reports[kind],1u,__ATOMIC_RELAXED)>=4) return;
+     thread_t th=current_thread();
+     arm_saved_state_t *state=find_user_regs(th);
+@@ -698,6 +701,9 @@
+     s50_prefthrow(map,slide,tick,kind);
+     char line[252];
+     int n=snprintf(line,sizeof(line),
++        kind==7 ? "Sumire calcabort tick=%llu slide=%x pc=%llx lr=%llx bt:" :
++        kind==8 ? "Sumire contactsabort tick=%llu slide=%x pc=%llx lr=%llx bt:" :
++        kind==9 ? "Sumire stocksabort tick=%llu slide=%x pc=%llx lr=%llx bt:" :
+         kind==6 ? "Sumire itunesabort tick=%llu slide=%x pc=%llx lr=%llx bt:" :
+         kind==5 ? "Sumire widgetabort tick=%llu slide=%x pc=%llx lr=%llx bt:" :
+         kind==4 ? "Sumire mediaabort tick=%llu slide=%x pc=%llx lr=%llx bt:" :

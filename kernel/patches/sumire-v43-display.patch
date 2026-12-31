@@ -1,0 +1,819 @@
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -592,43 +592,101 @@
+  *  ctx		caller's context
+  */
+ #if defined(ARM64_BOARD_SUMIRE)
+-/* Read the known launchd test profile via the mounted HFS filesystem,
+- * after journal replay. Only the RAM disk path in op2_emmc.c can supply
+- * a profile. Never touch a different vnode, profile or writable volume. */
++/* Start at the actual mounted HFS root. Each lookup is one fixed
++ * component so that NOFOLLOW also protects intermediate directories.
++ * The file ID can change when launchd replaces a plist atomically.
++ * The parent, type, owners, permissions, length and all bytes are still
++ * pinned. No absolute path lookup through an in-progress mount. */
+ extern bool sumire_volatile_profiles(dev_t, const uint8_t **, const uint8_t **);
++static int
++sumire_profile_lookup(mount_t mp, vfs_context_t ctx, vnode_t *found, unsigned *step)
++{
++    static const char *const names[]={"db","com.apple.xpc.launchd","disabled.plist"};
++    vnode_t parent=NULL;
++    *found=NULL;
++    *step=0;
++    int err=VFS_ROOT(mp,&parent,ctx);
++    if (err) return err;
++    for (unsigned i=0;i<3;++i) {
++        *step=i+1;
++        if (!parent || vnode_mount(parent)!=mp || !vnode_isdir(parent)) {
++            err=ENOTDIR;
++            break;
++        }
++        if (i!=0) {
++            struct vnode_attr attr;
++            bzero(&attr,sizeof(attr));
++            VATTR_INIT(&attr);
++            VATTR_WANTED(&attr,va_fileid);
++            VATTR_WANTED(&attr,va_mode);
++            VATTR_WANTED(&attr,va_uid);
++            VATTR_WANTED(&attr,va_gid);
++            err=vnode_getattr(parent,&attr,ctx);
++            if (err) break;
++            if (!VATTR_ALL_SUPPORTED(&attr) || attr.va_uid || attr.va_gid ||
++                (attr.va_mode & 07777)!=0755 || attr.va_fileid!=(i==1 ? 29u : 33u)) {
++                err=EPERM;
++                break;
++            }
++        }
++        struct nameidata nd;
++        NDINIT(&nd, LOOKUP, OP_LOOKUP, USEDVP | NOCROSSMOUNT | NOFOLLOW, UIO_SYSSPACE,
++            CAST_USER_ADDR_T(names[i]), ctx);
++        nd.ni_dvp=parent;
++        err=namei(&nd);
++        if (err) break;
++        vnode_t vp=nd.ni_vp;
++        nameidone(&nd);
++        vnode_put(parent);
++        parent=vp;
++    }
++    if (!err && !parent) err=ENOENT;
++    if (err) {
++        if (parent) vnode_put(parent);
++        return err;
++    }
++    *found=parent;
++    return 0;
++}
+ static void
+ sumire_audio_profile(mount_t mp, vnode_t device)
+ {
+-    const uint8_t *stock = NULL, *audio = NULL;
++    const uint8_t *stock=NULL,*audio=NULL;
+     if (!device || !sumire_volatile_profiles(vnode_specrdev(device), &stock, &audio) ||
+         (vfs_flags(mp) & (MNT_RDONLY | MNT_IGNORE_OWNERSHIP)) ||
+         strcmp(mp->mnt_vfsstat.f_fstypename, "hfs") != 0 ||
+         strcmp(mp->mnt_vfsstat.f_mntonname, "/private/var") != 0) return;
+-
+-    vfs_context_t ctx = vfs_context_kernel();
+-    vnode_t vp = NULL;
+-    int error = VFS_VGET(mp, 18673, &vp, ctx);
+-    int residual = 0;
+-    unsigned stage = 1;
++    vfs_context_t ctx=vfs_context_kernel();
++    vnode_t vp=NULL;
++    unsigned step=0, stage=1, mask=0;
++    int error=sumire_profile_lookup(mp,ctx,&vp,&step);
++    int residual=0;
++    uint8_t data[614];
+     struct vnode_attr va;
+-    uint8_t data[614];
++    bzero(&va,sizeof(va));
+     if (error) goto done;
+-    stage = 2;
++    stage=2;
++    if (vnode_mount(vp)!=mp) mask|=1u;
++    if (!vnode_isreg(vp)) mask|=2u;
++    if (mask) { error=EINVAL; goto done; }
+     VATTR_INIT(&va);
++    VATTR_WANTED(&va, va_fileid);
+     VATTR_WANTED(&va, va_parentid);
+     VATTR_WANTED(&va, va_uid);
+     VATTR_WANTED(&va, va_gid);
+     VATTR_WANTED(&va, va_nlink);
+     VATTR_WANTED(&va, va_mode);
+     VATTR_WANTED(&va, va_data_size);
+-    error = vnode_getattr(vp, &va, ctx);
+-    if (error) goto done;
+-    if (vnode_mount(vp) != mp || !vnode_isreg(vp) || !VATTR_ALL_SUPPORTED(&va) ||
+-        va.va_parentid != 33 || va.va_uid || va.va_gid || (va.va_mode & 07777) != 0644 ||
+-        va.va_nlink != 1 || va.va_data_size != 611) {
+-        error = EINVAL;
+-        goto done;
+-    }
++    error=vnode_getattr(vp,&va,ctx);
++    if (error) { mask|=4u; goto done; }
++    if (!VATTR_ALL_SUPPORTED(&va)) mask|=8u;
++    if (va.va_parentid!=33) mask|=16u;
++    if (va.va_uid) mask|=32u;
++    if (va.va_gid) mask|=64u;
++    if ((va.va_mode & 07777)!=0644) mask|=128u;
++    if (va.va_nlink!=1) mask|=256u;
++    if (va.va_data_size!=611) mask|=512u;
++    if (mask) { error=EINVAL; goto done; }
+     stage = 3;
+     error = vn_rdwr(UIO_READ, vp, (caddr_t)data, 611, 0, UIO_SYSSPACE, 0,
+         vfs_context_ucred(ctx), &residual, current_proc());
+@@ -640,7 +698,10 @@
+     memcpy(data, audio, sizeof(data));
+     error = vn_rdwr(UIO_WRITE, vp, (caddr_t)data, sizeof(data), 0, UIO_SYSSPACE, IO_UNIT | IO_SYNC,
+         vfs_context_ucred(ctx), &residual, current_proc());
+-    if (error || residual) goto done;
++    if (error || residual) {
++        if (!error) error=EIO;
++        goto done;
++    }
+     stage = 5;
+     bzero(data, sizeof(data));
+     error = vn_rdwr(UIO_READ, vp, (caddr_t)data, sizeof(data), 0, UIO_SYSSPACE, 0,
+@@ -651,6 +712,9 @@
+     }
+     stage = 6;
+ done:
++    printf("Sumire profile step=%u mask=%x oldid=%u mode=%o links=%u bytes=%llu\n",
++        step,mask,(unsigned)(va.va_fileid==18673),(unsigned)(va.va_mode & 07777),
++        (unsigned)va.va_nlink,(unsigned long long)va.va_data_size);
+     if (vp) vnode_put(vp);
+     printf("Sumire audio: volatile profile stage=%u error=%d residual=%d verified=%d\n",
+         stage, error, residual, stage == 6);
+--- a/bsd/dev/op2_usb.c
++++ b/bsd/dev/op2_usb.c
+@@ -216,7 +216,7 @@
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
+ /* Only when no terminal owns the port and sumire_stack=4 is requested.
+- * Accept thirteen fixed, newline-free tags. Never forward a diagnostic tag
++ * Accept twenty fixed, newline-free tags. Never forward a diagnostic tag
+  * to the tty or interpret the payload as a command line. */
+ extern void sumire_ui_mode(unsigned command);
+ static int sumire_tags;
+@@ -232,7 +232,8 @@
+ 	pos = c == '@' ? 1 : 0;
+ 	if (c == 'A' || c == 'B' || c == 'M' || c == 'Q' || c == 'S' ||
+ 	    c == 'R' || c == 'N' || c == 'C' || c == 'D' ||
+-	    c == 'T' || c == 'V' || c == 'U' || c == 'W')
++	    c == 'T' || c == 'V' || c == 'U' || c == 'W' ||
++	    c == 'G' || c == 'F' || c == 'P' || c == 'X' || c == 'Y' || c == 'I' || c == 'O')
+ 		sumire_ui_mode(c);
+ }
+ #endif
+--- a/iokit/Kernel/arm/OP2GPU.cpp
++++ b/iokit/Kernel/arm/OP2GPU.cpp
+@@ -2567,6 +2567,7 @@
+ 	return kIOReturnSuccess;
+ }
+ 
++extern "C" void sumire_tx_before_submit(void);
+ IOReturn
+ OP2GPUUserClient::gemSubmit(struct msm_gem_submit *req)
+ {
+@@ -2592,6 +2593,9 @@
+ 		return kIOReturnVMError;
+ 	}
+ 
++#if defined(ARM64_BOARD_SUMIRE)
++    sumire_tx_before_submit();  /* no driver lock held */
++#endif
+ 	IOLockLock(fLock);
+ 
+ 	/*
+--- a/iokit/Kernel/arm/OP2Surface.cpp
++++ b/iokit/Kernel/arm/OP2Surface.cpp
+@@ -245,6 +245,95 @@
+ 	return (uint32_t *)(void *)((uint8_t *)s->state->getBytesNoCopy() + OP2_SURFACE_STATE_SEED);
+ }
+ 
++/* 16H81: IOSurfaceClientIsInUse tests shared word +0x14. The local
++ * counter maintained by the framework is separate. Keep one balance per
++ * client mapping, including close with an outstanding claim. fLock, if
++ * held, always precedes op2_surface_lock. Never take fLock in a mode flip. */
++static unsigned sumire_publish_use = 1;
++static struct {
++    unsigned inc,dec,traps,orphan,unbalanced,cleanup,live,peak,busy_write;
++} sumire_use;
++extern "C" unsigned sumire_usage_select(unsigned key);
++extern "C" void sumire_usage_report(uint64_t now);
++static inline void
++sumire_usage_publish(OP2Surface *s, unsigned count, unsigned enabled)
++{
++    uint8_t *page=(uint8_t *)s->state->getBytesNoCopy();
++    uint32_t *word=(uint32_t *)(void *)(page+0x14);
++    __atomic_store_n(word,enabled ? (uint32_t)count : 0u,__ATOMIC_RELEASE);
++}
++unsigned
++sumire_usage_select(unsigned key)
++{
++    if ((key == 'I' || key == 'O') && op2_surface_lock) {
++        unsigned enabled=unsigned(key == 'I');
++        IOLockLock(op2_surface_lock);
++        for (unsigned i=1; i<OP2_SURFACE_MAX_ID; ++i) {
++            OP2Surface *s = op2_surface_table[i];
++            if (s && s->useCount) sumire_usage_publish(s,(unsigned)s->useCount,enabled);
++        }
++        __atomic_store_n(&sumire_publish_use,enabled,__ATOMIC_RELEASE);
++        IOLockUnlock(op2_surface_lock);
++    }
++    return __atomic_load_n(&sumire_publish_use,__ATOMIC_ACQUIRE);
++}
++static void
++sumire_note_writer(OP2Surface *s,unsigned options)
++{
++    if (!(options & kIOSurfaceLockReadOnly) &&
++        __atomic_load_n(&s->useCount,__ATOMIC_ACQUIRE)>0)
++        __atomic_fetch_add(&sumire_use.busy_write,1u,__ATOMIC_RELAXED);
++}
++static IOReturn
++sumire_usage_update(OP2Surface *s, unsigned *balance, int op, bool trap)
++{
++    if (!op2_surface_lock) return kIOReturnNotReady;
++    IOReturn result=kIOReturnSuccess;
++    IOLockLock(op2_surface_lock);
++    if (trap) ++sumire_use.traps;
++    if (!s || !balance) {
++        ++sumire_use.orphan;
++        result=kIOReturnNotFound;
++    } else {
++        unsigned total=(unsigned)s->useCount;
++        if (op>0 && total<0x7fffffffu) {
++            ++*balance;
++            ++total;
++            ++sumire_use.inc;
++            ++sumire_use.live;
++            if (sumire_use.live>sumire_use.peak) sumire_use.peak=sumire_use.live;
++        } else if (op<=0 && *balance && *balance<=total) {
++            unsigned n=op==0 ? *balance : 1u;
++            total-=n;
++            *balance-=n;
++            sumire_use.live-=n;
++            if (op==0) sumire_use.cleanup+=n;
++            else ++sumire_use.dec;
++        } else {
++            ++sumire_use.unbalanced;
++            result=kIOReturnBadArgument;
++        }
++        if (result==kIOReturnSuccess) {
++            __atomic_store_n(&s->useCount,(SInt32)total,__ATOMIC_RELEASE);
++            sumire_usage_publish(s,total,__atomic_load_n(&sumire_publish_use,__ATOMIC_RELAXED));
++        }
++    }
++    IOLockUnlock(op2_surface_lock);
++    return result;
++}
++void
++sumire_usage_report(uint64_t now)
++{
++    if (!op2_surface_lock) return;
++    IOLockLock(op2_surface_lock);
++    unsigned inc=sumire_use.inc,dec=sumire_use.dec,traps=sumire_use.traps,live=sumire_use.live,
++        orphan=sumire_use.orphan,unbalanced=sumire_use.unbalanced,cleanup=sumire_use.cleanup,peak=sumire_use.peak;
++    IOLockUnlock(op2_surface_lock);
++    IOLog("Sumire usage tick=%llu pub=%u inc=%u dec=%u traps=%u live=%u peak=%u close=%u missing=%u invalid=%u busy_write=%u\n",
++        now,sumire_usage_select(0),inc,dec,traps,live,peak,cleanup,orphan,unbalanced,
++        __atomic_load_n(&sumire_use.busy_write,__ATOMIC_RELAXED));
++}
++
+ /* Publish cached CPU writes before increasing the seed. The regular
+  * user-client method and fast trap must have the same ordering. Only
+  * count operations, never surface addresses, content or client IDs. */
+@@ -608,8 +697,9 @@
+ 	IOMemoryMap *data;
+ 	IOMemoryMap *state;
+ 	uint32_t     count;
+-
+-	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
++    unsigned     claims;
++
++    bool init() APPLE_KEXT_OVERRIDE { claims=0; return OSObject::init(); }
+ 	void free() APPLE_KEXT_OVERRIDE;
+ };
+ 
+@@ -618,6 +708,7 @@
+ void
+ OP2SurfaceRef::free()
+ {
++    if (surface && claims) (void)sumire_usage_update(surface,&claims,0,false);
+ 	OSSafeReleaseNULL(data);
+ 	OSSafeReleaseNULL(state);
+ 	if (surface != NULL) {
+@@ -673,7 +764,9 @@
+ 	    void *reference) APPLE_KEXT_OVERRIDE;
+ 	IOExternalTrap *getTargetAndTrapForIndex(IOService **targetP, UInt32 index) APPLE_KEXT_OVERRIDE;
+ 
+-	IOReturn trapUseCount(void *id, void *category, void *, void *, void *, void *);
++    IOReturn changeUsage(uint32_t id, int delta, bool trap);
++    IOReturn trapUseInc(void *id, void *category, void *, void *, void *, void *);
++    IOReturn trapUseDec(void *id, void *category, void *, void *, void *, void *);
+ 	IOReturn trapLock(void *id, void *options, void *seedOut, void *, void *, void *);
+ 	IOReturn trapUnlock(void *id, void *options, void *seedOut, void *, void *, void *);
+ 	IOReturn trapRelease(void *id, void *, void *, void *, void *, void *);
+@@ -1252,6 +1345,7 @@
+ 			ref->release();
+ 			return kIOReturnNoMemory;
+ 		}
++        sumire_note_writer(ref->surface,options);
+         sumire_surface_read(ref->surface, options);
+         op2_surface_fill_result(ref->surface, ref, out);
+         static uint32_t op2_surf_locks_logged = 0;
+@@ -1358,21 +1452,11 @@
+ 		return copyValues(args);
+ 	case kOP2SurfaceIncrementUseCount:
+ 	case kOP2SurfaceDecrementUseCount: {
+-		/* Remote VideoToolbox marks each decoded frame's surface in use before handing it to the client
+-		 * (mediaserverd -> app); unsupported here, the frames never arrived (2026-11-17). */
+-		OP2Surface *s = op2_surface_copy((uint32_t)arg0);
+-		if (s == NULL) {
+-			return kIOReturnNotFound;
+-		}
+-		if (selector == kOP2SurfaceIncrementUseCount) {
+-			OSIncrementAtomic(&s->useCount);
+-		} else if (s->useCount > 0) {
+-			OSDecrementAtomic(&s->useCount);
+-		}
+-		s->release();
+-		op2_zero_outputs(args);
+-		return kIOReturnSuccess;
+-	}
++        if (!args->scalarInputCount || arg0>0xffffffffULL) return kIOReturnBadArgument;
++        IOReturn ret=changeUsage((uint32_t)arg0,selector==kOP2SurfaceIncrementUseCount ? 1 : -1,false);
++        op2_zero_outputs(args);
++        return ret;
++    }
+ 	case kOP2SurfaceSetYCbCrMatrix:     /* accepted, not used: no scaler/converter reads it */
+ 	case kOP2SurfaceRemoveValue:        /* values are kept until the surface goes away */
+ 	case kOP2SurfaceSetPurgeable:       /* never purged: old state out = non-volatile (0) */
+@@ -1400,10 +1484,25 @@
+ }
+ 
+ IOReturn
+-IOSurfaceRootUserClient::trapUseCount(__unused void *id, __unused void *category,
+-    void *, void *, void *, void *)
+-{
+-	return kIOReturnSuccess;
++IOSurfaceRootUserClient::changeUsage(uint32_t id, int delta, bool trap)
++{
++    IOLockLock(fLock);
++    OP2SurfaceRef *ref=findRef(id,NULL);
++    IOReturn ret=sumire_usage_update(ref ? ref->surface : NULL,ref ? &ref->claims : NULL,delta,trap);
++    IOLockUnlock(fLock);
++    return ret;
++}
++
++IOReturn
++IOSurfaceRootUserClient::trapUseInc(void *id, void *, void *, void *, void *, void *)
++{
++    return changeUsage((uint32_t)(uintptr_t)id,1,true);
++}
++
++IOReturn
++IOSurfaceRootUserClient::trapUseDec(void *id, void *, void *, void *, void *, void *)
++{
++    return changeUsage((uint32_t)(uintptr_t)id,-1,true);
+ }
+ 
+ static IOReturn
+@@ -1443,7 +1542,8 @@
+ 	if (s == NULL) {
+ 		return kIOReturnNotFound;
+ 	}
+-	sumire_surface_read(s, (unsigned)(uintptr_t)options);
++	sumire_note_writer(s,(unsigned)(uintptr_t)options);
++    sumire_surface_read(s, (unsigned)(uintptr_t)options);
+ 	IOReturn ret = op2_surface_seed_out(s, seedOut, false);
+ 	s->release();
+ 	return ret;
+@@ -1477,8 +1577,8 @@
+ }
+ 
+ static IOExternalTrap op2_surface_traps[] = {
+-	[kOP2SurfaceTrapIncrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseCount },
+-	[kOP2SurfaceTrapDecrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseCount },
++	[kOP2SurfaceTrapIncrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseInc },
++	[kOP2SurfaceTrapDecrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseDec },
+ 	[kOP2SurfaceTrapLock]          = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapLock },
+ 	[kOP2SurfaceTrapUnlock]        = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUnlock },
+ 	[kOP2SurfaceTrapRelease]       = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapRelease },
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -716,8 +716,8 @@
+ 		    fMdpPP[0x00 / 4], fMdpPP[0x08 / 4], fMdpPP[0x38 / 4], fMdpPP[0x28 / 4]);
+ 	}
+ 	if (fDsi0 != NULL) {
+-		IOLog("OP2 FB: DSI0 CTRL=0x%08x STAT=0x%08x MDP_CTRL=0x%08x TRIG=0x%08x MUX=0x%08x\n",
+-		    fDsi0[0x00 / 4], fDsi0[0x04 / 4], fDsi0[0x3c / 4], fDsi0[0x80 / 4], fDsi0[0x84 / 4]);
++		IOLog("OP2 FB: DSI0 CTRL=0x%08x STAT=0x%08x FIFO=0x%08x INTR=0x%08x CLK=0x%08x\n",
++		    fDsi0[0x04 / 4], fDsi0[0x08 / 4], fDsi0[0x0c / 4], fDsi0[0x110 / 4], fDsi0[0x120 / 4]);
+ 	}
+ 
+ 	op2_fb_read_pipeline(op2_fb_boot_pipeline, rgb0, fMdpCtl, fDsi0, 1u << 3);
+@@ -822,7 +822,7 @@
+     int stackMode = 0;
+     PE_parse_boot_argn("sumire_stack", &stackMode, sizeof(stackMode));
+     fLab = (stackMode == 4);
+-    if (fLab) IOLog("Sumire v42: display lab, A filter=0 samples=1 pace=V read=W\n");
++    if (fLab) IOLog("Sumire v43: display lab, A filter=0 samples=1 pace=V read=W tx=G use=I check=X\n");
+ 	fVsync->setTimeoutUS(OP2_FB_VSYNC_US);
+ 
+ 	IOLog("OP2 FB: fPixels=0x%lx fPhys=0x%llx %ux%u stride=%u\n",
+@@ -1212,7 +1212,284 @@
+ extern "C" void sumire_gpu_report(uint64_t tick);
+ extern "C" void sumire_surface_report(uint64_t tick);
+ extern "C" unsigned sumire_surface_mode(unsigned command);
++/* Sumire v43. MSM8994 DSI0, including the 6G +4 register shift.
++ * Observation only. No reset, acknowledgement, interrupt or clock writes.
++ * A sticky error is logged as an observed bit, not as one error per poll.
++ * The display workloop owns the counters except for the atomic GPU group. */
++enum { SUMIRE_DSI_CTRL=0x04/4, SUMIRE_DSI_STATUS=0x08/4, SUMIRE_DSI_FIFO=0x0c/4,
++       SUMIRE_DSI_TIMEOUT=0xc0/4, SUMIRE_DSI_INTR=0x110/4, SUMIRE_DSI_CLK=0x120/4 };
++static const uint64_t sumire_tx_cap = 20 * 19200ULL;
++static const uint64_t sumire_tx_pause = 17 * 19200ULL;
++static volatile uint32_t *sumire_tx_base;
++static uint64_t sumire_tx_start;
++static unsigned sumire_tx_mode = 1;
++static struct {
++    unsigned kicks, busy, armed, capped, defers, fifo, stat, irq, timeout, clk, first;
++    unsigned gpu, overlap, waits, timeouts, changed, slept_us, max_us, gpu_stat;
++} sumire_tx;
++static unsigned
++sumire_tx_select(unsigned key)
++{
++    if (key == 'G' || key == 'F' || key == 'P')
++        __atomic_store_n(&sumire_tx_mode, key == 'F' ? 0u : key == 'G' ? 1u : 2u, __ATOMIC_RELEASE);
++    return __atomic_load_n(&sumire_tx_mode, __ATOMIC_ACQUIRE);
++}
++static inline bool
++sumire_tx_busy(uint32_t v)
++{
++    return v != 0xffffffffu && (v & 4u);
++}
++static inline bool
++sumire_tx_block(unsigned mode, uint64_t age, uint32_t stat)
++{
++    if (!mode || age >= sumire_tx_cap || stat == 0xffffffffu) return false;
++    return sumire_tx_busy(stat) || (mode == 2 && age < sumire_tx_pause);
++}
++/* Optional scheduling experiment, called in a client thread before taking
++ * the GPU client lock. Never sleep on the display workloop, in a trap,
++ * or on behalf of another transfer after the original one has expired. */
++extern "C" void sumire_tx_before_submit(void);
++void sumire_tx_before_submit(void)
++{
++    uint64_t start = __atomic_load_n(&sumire_tx_start, __ATOMIC_ACQUIRE);
++    if (!start) return;
++    uint64_t now = mach_absolute_time();
++    if (now < start || now - start >= sumire_tx_cap) return;
++    volatile uint32_t *base = __atomic_load_n(&sumire_tx_base, __ATOMIC_ACQUIRE);
++    if (!base) return;
++    uint32_t stat = base[SUMIRE_DSI_STATUS];
++    unsigned mode = sumire_tx_select(0);
++#define TX_ADD(field, v) __atomic_fetch_add(&sumire_tx.field, (unsigned)(v), __ATOMIC_RELAXED)
++    TX_ADD(gpu, 1);
++    if (stat != 0xffffffffu) __atomic_fetch_or(&sumire_tx.gpu_stat, stat, __ATOMIC_RELAXED);
++    if (sumire_tx_busy(stat)) TX_ADD(overlap, 1);
++    if (!sumire_tx_block(mode, now-start, stat)) return;
++    uint64_t begin = now;
++    for (unsigned n=0; n<20; n++) {
++        IOSleep(1);
++        now = mach_absolute_time();
++        if (__atomic_load_n(&sumire_tx_start, __ATOMIC_ACQUIRE) != start) {
++            TX_ADD(changed, 1);
++            break;
++        }
++        if (now < start || now-start >= sumire_tx_cap || n == 19) {
++            TX_ADD(timeouts, 1);
++            break;
++        }
++        if (sumire_tx_select(0) != mode) break;
++        stat = base[SUMIRE_DSI_STATUS];
++        if (!sumire_tx_block(mode, now-start, stat)) break;
++    }
++    unsigned elapsed = (unsigned)((now - begin)*10/192);
++    TX_ADD(waits,1);
++    TX_ADD(slept_us,elapsed);
++    unsigned prev = __atomic_load_n(&sumire_tx.max_us, __ATOMIC_RELAXED);
++    while (prev < elapsed && !__atomic_compare_exchange_n(&sumire_tx.max_us,&prev,elapsed,
++        true,__ATOMIC_RELAXED,__ATOMIC_RELAXED)) {}
++#undef TX_ADD
++}
++/* The workloop may reschedule a pending frame before taking it off
++ * the queue. The usual 15.625/20 ms spacing still applies afterwards. */
++static unsigned
++sumire_tx_retry(uint64_t now)
++{
++    unsigned mode = sumire_tx_select(0);
++    uint64_t start = __atomic_load_n(&sumire_tx_start, __ATOMIC_ACQUIRE);
++    if (!mode || !start || now < start || now-start >= sumire_tx_cap) return 0;
++    volatile uint32_t *base = __atomic_load_n(&sumire_tx_base, __ATOMIC_ACQUIRE);
++    if (!base || !sumire_tx_block(mode, now-start, base[SUMIRE_DSI_STATUS])) return 0;
++    ++sumire_tx.defers;
++    uint64_t left = sumire_tx_cap - (now-start);
++    if (mode == 2 && now-start < sumire_tx_pause)
++        left = sumire_tx_pause - (now-start);
++    if (left > 19200u && mode != 2) left = 19200u;
++    return (unsigned)(left*10/192)+1u;
++}
++static void
++sumire_tx_observe(volatile uint32_t *base, uint64_t now, uint32_t swap, bool before)
++{
++    if (!base) return;
++    uint32_t ctrl = base[SUMIRE_DSI_CTRL], status = base[SUMIRE_DSI_STATUS];
++    if ((ctrl & 7u) != 5u || status == 0xffffffffu) {
++        __atomic_store_n(&sumire_tx_start, 0ULL, __ATOMIC_RELEASE);
++        if (before && !(sumire_tx.first & 2u)) {
++            sumire_tx.first |= 2;
++            IOLog("Sumire link inactive tick=%llu ctrl=%x stat=%x\n", now, ctrl, status);
++        }
++        return;
++    }
++    if (!before) {
++        __atomic_store_n(&sumire_tx_base,base,__ATOMIC_RELEASE);
++        __atomic_store_n(&sumire_tx_start,swap ? now : 0ULL,__ATOMIC_RELEASE);
++        if (sumire_tx_busy(status)) ++sumire_tx.armed;
++        sumire_tx.stat |= status;
++        return;
++    }
++    ++sumire_tx.kicks;
++    uint64_t last = __atomic_load_n(&sumire_tx_start, __ATOMIC_ACQUIRE);
++    if (sumire_tx_busy(status)) {
++        ++sumire_tx.busy;
++        if (last && now >= last && now-last >= sumire_tx_cap) ++sumire_tx.capped;
++    }
++    uint32_t fifo = base[SUMIRE_DSI_FIFO] & 0xcccc4489u;
++    uint32_t timeout = base[SUMIRE_DSI_TIMEOUT] & 0x111u;
++    uint32_t irq = base[SUMIRE_DSI_INTR] & 0x01010101u;
++    uint32_t clk = base[SUMIRE_DSI_CLK] & (1u << 16);
++    bool fresh = (fifo & ~sumire_tx.fifo) || (timeout & ~sumire_tx.timeout) ||
++        (clk & ~sumire_tx.clk) || (irq & ~sumire_tx.irq & (1u<<24)) ||
++        (status & ~sumire_tx.stat & (1u<<31));
++    if (!(sumire_tx.first & 1u) || fresh) {
++        sumire_tx.first |= 1;
++        IOLog("Sumire link tick=%llu next=%u ctrl=%x stat=%x fifo=%x irq=%x timeout=%x pll=%x\n",
++              now,swap,ctrl,status,fifo,irq,timeout,clk);
++    }
++    sumire_tx.stat |= status;
++    sumire_tx.fifo |= fifo;
++    sumire_tx.irq |= irq;
++    sumire_tx.timeout |= timeout;
++    sumire_tx.clk |= clk;
++}
++static void
++sumire_tx_report(uint64_t now)
++{
++    IOLog("Sumire tx tick=%llu mode=%u kicks=%u busy=%u armed=%u capped=%u defers=%u stat=%x fifo=%x irq=%x timeout=%x pll=%x\n",
++        now,sumire_tx_select(0),sumire_tx.kicks,sumire_tx.busy,sumire_tx.armed,sumire_tx.capped,
++        sumire_tx.defers,sumire_tx.stat,sumire_tx.fifo,sumire_tx.irq,sumire_tx.timeout,sumire_tx.clk);
++#define TX_GET(field) __atomic_load_n(&sumire_tx.field,__ATOMIC_RELAXED)
++    IOLog("Sumire traffic tick=%llu near=%u busy=%u waits=%u capped=%u moved=%u us=%u peak=%u stat=%x\n",
++        now,TX_GET(gpu),TX_GET(overlap),TX_GET(waits),TX_GET(timeouts),TX_GET(changed),
++        TX_GET(slept_us),TX_GET(max_us),TX_GET(gpu_stat));
++#undef TX_GET
++}
++
++/* Compare actual copied pixels rather than just two reads of the input.
++ * Only the regular opaque 1242x2208 -> 1080x1920 path is eligible. The
++ * probes never emit positions, colors or screen contents. One set of
++ * samples lives until the same back buffer is overwritten or blanked. */
++enum { SUMIRE_BITS_ROWS=48, SUMIRE_BITS_COLS=5, SUMIRE_BITS_N=SUMIRE_BITS_ROWS*SUMIRE_BITS_COLS };
++struct SumireScreenSample {
++    uint32_t swap;
++    uint32_t rgb[SUMIRE_BITS_N][4];
++};
++static SumireScreenSample sumire_screen[2];
++static struct {
++    unsigned tested, later, mismatch, altered, different, drift, rough, peak, max_us, slow;
++    uint64_t ticks;
++} sumire_probes;
++static unsigned sumire_probe_enable=1;
++static unsigned
++sumire_probe_mode(unsigned command)
++{
++    if (command == 'X' || command == 'Y')
++        __atomic_store_n(&sumire_probe_enable, unsigned(command=='X'), __ATOMIC_RELAXED);
++    return __atomic_load_n(&sumire_probe_enable,__ATOMIC_RELAXED);
++}
++static inline unsigned
++sumire_probe_y(unsigned i, uint32_t id)
++{
++    return (i / SUMIRE_BITS_COLS)*40u + ((id + 11u*i) % 40u);
++}
++static inline unsigned
++sumire_probe_b(unsigned i, uint32_t id)
++{
++    return (i % SUMIRE_BITS_COLS)*11u + ((id + 7u*i) % 10u);
++}
++/* Count high-frequency alternating edges on the source. Adjacent text and
++ * small icons can also trigger this: never use the metric to reject frames. */
++static inline bool
++sumire_zigzag(const uint32_t *p)
++{
++    for (unsigned k=0;k<24;k+=8) {
++        int a=(p[0]>>k)&255,b=(p[1]>>k)&255,c=(p[2]>>k)&255,d=(p[3]>>k)&255;
++        int x=a-2*b+c, y=b-2*c+d;
++        if ((x>48 && y < -48) || (x < -48 && y>48)) return true;
++    }
++    return false;
++}
++static void
++sumire_probe_time(uint64_t t0)
++{
++    uint64_t diff = mach_absolute_time()-t0;
++    sumire_probes.ticks += diff;
++    unsigned us=(unsigned)(diff*10/192);
++    if (us>sumire_probes.max_us) sumire_probes.max_us=us;
++    if (us>900) ++sumire_probes.slow;
++}
++static void
++sumire_check_old(unsigned slot, uintptr_t dst, uint32_t stride)
++{
++    if (slot>=2) return;
++    SumireScreenSample *prev=&sumire_screen[slot];
++    uint32_t id=prev->swap;
++    prev->swap=0;
++    if (!id || !sumire_probe_mode(0) || !dst || stride<4320) return;
++    uint64_t t0=mach_absolute_time();
++    unsigned diff=0;
++    for (unsigned i=0;i<SUMIRE_BITS_N;++i) {
++        const volatile uint32_t *row=(const volatile uint32_t *)(dst + (uint64_t)stride*sumire_probe_y(i,id));
++        unsigned x=sumire_probe_b(i,id)*20;
++        for (unsigned j=0;j<4;++j)
++            diff += ((row[x+j]^prev->rgb[i][j]) & 0xffffffu) != 0;
++    }
++    ++sumire_probes.later;
++    if (diff) {
++        ++sumire_probes.altered;
++        sumire_probes.drift+=diff;
++        if (sumire_probes.altered<=4 || !(sumire_probes.altered%100))
++            IOLog("Sumire changed swap=%u later=%u tick=%llu\n",id,diff,t0);
++    }
++    sumire_probe_time(t0);
++}
++static void
++sumire_check_copy(unsigned slot, uintptr_t dst, uint32_t stride, uintptr_t src,
++                  uint32_t pitch, const uint32_t *sy, uint32_t id)
++{
++    if (slot>=2) return;
++    SumireScreenSample *prev=&sumire_screen[slot];
++    prev->swap=0;
++    if (!id || !sumire_probe_mode(0) || !src || !dst || !sy || pitch<4968 || stride<4320) return;
++    if (sumire_probes.slow>=4 && id%7) return;
++    uint64_t t0=mach_absolute_time();
++    unsigned diff=0,rough=0;
++    for (unsigned i=0;i<SUMIRE_BITS_N;++i) {
++        uint32_t y=sumire_probe_y(i,id), b=sumire_probe_b(i,id);
++        if (sy[y]>=2208) return;
++        const volatile uint32_t *source=(const volatile uint32_t *)(src+(uint64_t)pitch*sy[y]);
++        const volatile uint32_t *target=(const volatile uint32_t *)(dst+(uint64_t)stride*y);
++        uint32_t px[4];
++        for (unsigned j=0;j<4;++j) {
++            /* First four pixels are copied exactly by every 23:20 block. */
++            px[j]=source[b*23+j];
++            uint32_t value=target[b*20+j];
++            prev->rgb[i][j]=value;
++            diff+=((value^px[j]) & 0xffffffu) != 0;
++        }
++        rough+=sumire_zigzag(px);
++    }
++    prev->swap=id;
++    ++sumire_probes.tested;
++    sumire_probes.different+=diff;
++    if (diff) ++sumire_probes.mismatch;
++    if (rough>sumire_probes.peak) sumire_probes.peak=rough;
++    if (rough>=24) ++sumire_probes.rough;
++    if ((diff && (sumire_probes.mismatch<=4 || !(sumire_probes.mismatch%100))) ||
++        (rough>=24 && (sumire_probes.rough<=4 || !(sumire_probes.rough%100))))
++        IOLog("Sumire compare swap=%u diff=%u rough=%u tick=%llu\n",id,diff,rough,t0);
++    sumire_probe_time(t0);
++}
++static void
++sumire_probe_report(uint64_t tick)
++{
++    IOLog("Sumire verify tick=%llu enabled=%u copied=%u diff=%u px=%u later=%u altered=%u drift=%u rough=%u peak=%u cost_us=%llu max_us=%u slow=%u\n",
++        tick,sumire_probe_mode(0),sumire_probes.tested,sumire_probes.mismatch,sumire_probes.different,
++        sumire_probes.later,sumire_probes.altered,sumire_probes.drift,sumire_probes.rough,sumire_probes.peak,
++        sumire_probes.ticks*10/192,sumire_probes.max_us,sumire_probes.slow);
++}
++extern "C" unsigned sumire_usage_select(unsigned key);
++extern "C" void sumire_usage_report(uint64_t now);
++static unsigned sumire_use_request;
+ static unsigned sumire_filter, sumire_samples = 1;
++static void sumire_emit_mark(unsigned command);
+ extern "C" void sumire_ui_mode(unsigned command);
+ void sumire_ui_mode(unsigned command)
+ {
+@@ -1232,14 +1509,24 @@
+         break;
+     case 'T': case 'V': (void)sumire_pace_mode(command); break;
+     case 'U': case 'W': (void)sumire_surface_mode(command); break;
++    case 'F': case 'G': case 'P': (void)sumire_tx_select(command); break;
++    case 'X': case 'Y': (void)sumire_probe_mode(command); break;
++    case 'I': case 'O':
++        /* The USB handler never acquires the surface lock. */
++        __atomic_store_n(&sumire_use_request,command,__ATOMIC_RELEASE);
++        return;
+     case 'M': break;
+     default: return;
+     }
++    sumire_emit_mark(command);
++}
++static void sumire_emit_mark(unsigned command)
++{
+ #if defined(ARM64_BOARD_SUMIRE)
+-    IOLog("Sumire UI mark=%c tick=%llu filter=%u samples=%u prio=%u copywait=%u pace=%u read=%u\n", (int)command, mach_absolute_time(),
++    IOLog("Sumire UI mark=%c tick=%llu filter=%u samples=%u prio=%u copywait=%u pace=%u read=%u tx=%u use=%u check=%u\n", (int)command, mach_absolute_time(),
+         __atomic_load_n(&sumire_filter, __ATOMIC_RELAXED), __atomic_load_n(&sumire_samples, __ATOMIC_RELAXED),
+         sumire_io_priority(0), __atomic_load_n(&sumire_barrier, __ATOMIC_RELAXED),
+-        sumire_pace_mode(0), sumire_surface_mode(0));
++        sumire_pace_mode(0), sumire_surface_mode(0),sumire_tx_select(0),sumire_usage_select(0),sumire_probe_mode(0));
+ #endif
+ }
+ 
+@@ -1326,6 +1613,13 @@
+ {
+ 	AppleCLCD *fb = (AppleCLCD *)owner;
+ 	uint64_t now = mach_absolute_time();
++    if (fb->fLab) {
++        unsigned req=__atomic_exchange_n(&sumire_use_request,0u,__ATOMIC_ACQ_REL);
++        if (req) {
++            (void)sumire_usage_select(req);
++            sumire_emit_mark(req);
++        }
++    }
+ 	uint64_t count = ++fb->fVsyncCount;
+ 	uint64_t values[6] = {
+ 		(uint32_t)count, (uint32_t)(count >> 32),
+@@ -1458,6 +1752,9 @@
+         if (elapsed) {
+             sumire_gpu_report(now);
+             sumire_surface_report(now);
++            sumire_usage_report(now);
++            sumire_tx_report(now);
++            sumire_probe_report(now);
+             sumire_tiles_report(now);
+         }
+         if (elapsed)
+@@ -1519,7 +1816,15 @@
+     }
+     bool newer = fDirty;
+     IOLockUnlock(fLock);
++    if (fLab && fPresentNow && !blank && !asleep && (newer || fFlipPending)) {
++        unsigned delay=sumire_tx_retry(now);
++        if (delay) {
++            fPresentNow->setTimeoutUS(delay);
++            return;
++        }
++    }
+     if (blank) {
++        sumire_screen[0].swap=sumire_screen[1].swap=0;
+         fFlipPending = fShortHold = fGoodBottom = false;
+         if (fLab) {
+             sumire_delivered(0, now);
+@@ -2343,6 +2648,11 @@
+             if (s != fSurface) s->release();
+             return;
+         }
++        if (fLab && fDoubleBuffer && dstIdx<2) {
++            if (fWidth==1080 && fHeight==1920)
++                sumire_check_old(dstIdx,dstPixels,fRowBytes);
++            else sumire_screen[dstIdx].swap=0;
++        }
+         // A partial update must preserve the rest of the currently displayed frame.
+         if (fDoubleBuffer && !fullFrame)
+             memcpy((void *)dstPixels, (const void *)fPixels, (size_t)fRowBytes * fHeight);
+@@ -2416,6 +2726,10 @@
+                             sumire_copy_time += mach_absolute_time() - t0;
+                             sumire_grid(src + s->offset, s->bytesPerRow, sy_map, get32(rec, 0x40), target_id, true);
+                             sumire_tiles_sample(src + s->offset, s->bytesPerRow, sy_map, get32(rec, 0x40), target_id);
++                            if (fDoubleBuffer) {
++                                __asm__ volatile("dsb sy" ::: "memory");
++                                sumire_check_copy(dstIdx,dstPixels,fRowBytes,src+s->offset,s->bytesPerRow,sy_map,get32(rec,0x40));
++                            }
+                         }
+ 						static uint32_t sDstBandLogged = 0;
+ 						if (++sDstBandLogged <= 3 || (sDstBandLogged % 600) == 0) {
+@@ -2506,7 +2820,9 @@
+ 
+ 	/* Kick command-mode panel to send newly swapped frame to display GRAM */
+ 	if (!fEarlyCopy) {
++    if (fLab) sumire_tx_observe(fDsi0,mach_absolute_time(),get32(rec,0x40),true);
+ 		op2_fb_kick_panel(fMdpCtl, fPipeFlushBit);
++    if (fLab) sumire_tx_observe(fDsi0,op2_fb_last_kick,get32(rec,0x40),false);
+         setReadbackSurface(directOK ? s : NULL, directOK ? direct_phys : 0);
+         noteKick(get32(rec, 0x40));
+ 	}
+@@ -2543,7 +2859,9 @@
+ 	fFrontBuf = fFlipIdx;
+ 	fPixels = fFlipPixels;
+ 	__asm__ volatile("dsb sy" ::: "memory");
++    if (fLab) sumire_tx_observe(fDsi0,mach_absolute_time(),fFlipSwap,true);
+ 	op2_fb_kick_panel(fMdpCtl, fPipeFlushBit);
++    if (fLab) sumire_tx_observe(fDsi0,op2_fb_last_kick,fFlipSwap,false);
+ 	setReadbackSurface(NULL, 0);
+     if (fFlipSwap) noteKick(fFlipSwap);
+ }

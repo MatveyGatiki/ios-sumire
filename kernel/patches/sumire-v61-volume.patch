@@ -1,0 +1,112 @@
+--- a/userland/op2audio/OP2NullAudio.c
++++ b/userland/op2audio/OP2NullAudio.c
+@@ -17,6 +17,7 @@
+ #include <mach/mach_time.h>
+ #include <pthread.h>
+ #include <stdatomic.h>
++#include "sumire_pcm.h"
+ #include <string.h>
+ 
+ #define kPlugIn       kAudioObjectPlugInObject   /* 1 */
+@@ -39,7 +40,7 @@
+  * virtual device. There is no codec or amplifier programming here. */
+ #define kVolume 4u
+ #define OP2_MIN_DB (-96.0f)
+-static Float32 gLevel = 0.5f;
++static _Atomic(Float32) gLevel = 0.5f;
+ static Boolean s48_native;
+ #include <sys/sysctl.h>
+ #include <notify.h>
+@@ -370,6 +371,38 @@
+ static atomic_uint s56_flags;
+ static atomic_ullong s56_frames;
+ 
++/* A lab consumer for the built-in output. Keep the regular HAL clock.
++ * Only counts leave this function, no recordings, allocation or device I/O. */
++static atomic_flag sumire_mix_busy = ATOMIC_FLAG_INIT;
++static atomic_ullong sumire_pcm_converted, sumire_pcm_active, sumire_pcm_dropped;
++static void
++sumire_pcm_check(const void *input, UInt32 frames)
++{
++    if (atomic_flag_test_and_set_explicit(&sumire_mix_busy, memory_order_acquire)) {
++        atomic_fetch_add_explicit(&sumire_pcm_dropped, frames, memory_order_relaxed);
++        return;
++    }
++    UInt32 pending=sumire_pcm_write(input,frames);
++    UInt32 converted=0, active=0;
++    Float32 level=atomic_load_explicit(&gLevel,memory_order_relaxed);
++    while (pending) {
++        /* The board sink will consume at its own period. The lab discards
++         * the converted frames immediately after checking for a signal. */
++        uint8_t out[240][4];
++        UInt32 n=pending<240 ? pending : 240;
++        UInt32 used=sumire_pcm_render(out,n,level);
++        for (UInt32 i=0;i<used;++i)
++            active += (out[i][0]|out[i][1]|out[i][2]|out[i][3]) != 0;
++        converted+=used;
++        if (used!=n) break;
++        pending-=n;
++    }
++    atomic_fetch_add_explicit(&sumire_pcm_converted,converted,memory_order_relaxed);
++    atomic_fetch_add_explicit(&sumire_pcm_active,active,memory_order_relaxed);
++    atomic_fetch_add_explicit(&sumire_pcm_dropped,frames-converted,memory_order_relaxed);
++    atomic_flag_clear_explicit(&sumire_mix_busy, memory_order_release);
++}
++
+ static void
+ s56_note(unsigned flags)
+ {
+@@ -383,6 +416,7 @@
+         s56_note(S56_LAYOUT);
+         return;
+     }
++    sumire_pcm_check(main,frames);
+     const unsigned char *p=main;
+     unsigned flags=S56_WRITE, nonzero=0;
+     for (unsigned i=0;i<frames;i++,p+=8) {
+@@ -429,7 +463,18 @@
+         if (!timer) return;
+         s56_note(S56_READY);
+         dispatch_source_set_event_handler(timer,^{
+-            static unsigned last, silence, active;
++            static unsigned last, silence, active, reports;
++            /* Read cumulative counts outside WriteMix. Limit serial traffic. */
++            static uint64_t lastConverted, lastDropped;
++            uint64_t count=atomic_load_explicit(&sumire_pcm_converted,memory_order_relaxed);
++            uint64_t signal=atomic_load_explicit(&sumire_pcm_active,memory_order_relaxed);
++            uint64_t lost=atomic_load_explicit(&sumire_pcm_dropped,memory_order_relaxed);
++            if (reports<10 && (count!=lastConverted || lost!=lastDropped) && signal<=count) {
++                (void)__kdebug_trace64(0x2104b460u,0x534d3631u,count,signal,lost);
++                ++reports;
++                lastConverted=count;
++                lastDropped=lost;
++            }
+             struct s56_report snap=s56_collect();
+             /* Even continuous digital silence must not exhaust the budget
+              * before playback. Send transitions and four windows of each kind. */
+@@ -821,6 +866,12 @@
+ 	(void)d; (void)dev; (void)client;
+ 	pthread_mutex_lock(&gLock);
+ 	if (gIORunning++ == 0) {
++        /* First active HAL client opens one ring. */
++        if (!sumire_pcm_open()) {
++            --gIORunning;
++            pthread_mutex_unlock(&gLock);
++            return kAudioHardwareIllegalOperationError;
++        }
+ 		gAnchorHost = mach_absolute_time();
+ 		gTimestampCount = 0;
+ 	}
+@@ -833,8 +884,10 @@
+ {
+ 	(void)d; (void)dev; (void)client;
+ 	pthread_mutex_lock(&gLock);
+-	if (gIORunning > 0 && --gIORunning == 0 && dev == kDevice)
+-		s56_note(S56_STOP);
++	if (gIORunning > 0 && --gIORunning == 0) {
++        sumire_pcm_close();
++        if (dev == kDevice) s56_note(S56_STOP);
++    }
+ 	pthread_mutex_unlock(&gLock);
+ 	return 0;
+ }

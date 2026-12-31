@@ -1,0 +1,14 @@
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -3256,6 +3256,11 @@
+ #endif
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
++        extern bool sumire_audio_lab_enabled(void);
++        extern void sumire_preferences_abort(void);
++        if ((signum & ~WCOREFLAG)==SIGABRT && !strcmp(p->p_comm,"Preferences") &&
++            sumire_audio_lab_enabled())
++            sumire_preferences_abort();
+ 		extern int sumire_service_trace;
+ 		extern void sumire_stack_task(task_t task, const char *name, int pid);
+ 		if (sumire_service_trace && (signum & ~WCOREFLAG) == SIGABRT &&

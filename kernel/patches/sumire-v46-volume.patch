@@ -1,0 +1,132 @@
+--- a/userland/op2audio/OP2NullAudio.c
++++ b/userland/op2audio/OP2NullAudio.c
+@@ -65,6 +65,31 @@
+ #else
+     (void)what; (void)value;
+ #endif
++}
++
++/* The AudioServerPlugIn SDK lists the AudioLevelControl selectors.
++ * The corresponding AudioHardware device selectors have different codes.
++ * Expose only master output mappings, all backed by the same scalar. */
++static atomic_uint gAskedForDeviceLevel;
++static Boolean
++deviceLevel(AudioObjectID obj, const AudioObjectPropertyAddress *a, AudioObjectPropertyAddress *level)
++{
++    if (!a || obj != kDevice || a->mScope != kAudioObjectPropertyScopeOutput ||
++        a->mElement != kAudioObjectPropertyElementMaster) return false;
++    AudioObjectPropertySelector id;
++    switch (a->mSelector) {
++    case 'volm': id = kAudioLevelControlPropertyScalarValue; break;
++    case 'vold': id = kAudioLevelControlPropertyDecibelValue; break;
++    case 'vdb#': id = kAudioLevelControlPropertyDecibelRange; break;
++    case 'v2db': id = kAudioLevelControlPropertyConvertScalarToDecibels; break;
++    case 'db2v': id = kAudioLevelControlPropertyConvertDecibelsToScalar; break;
++    default: return false;
++    }
++    *level = (AudioObjectPropertyAddress){id, kAudioObjectPropertyScopeGlobal,
++        kAudioObjectPropertyElementMaster};
++    atomic_store_explicit(&gAskedForDeviceLevel, 1u, memory_order_relaxed);
++    volumeMark(9, 1);
++    return true;
+ }
+ 
+ static Float32
+@@ -159,6 +184,8 @@
+     if (!len) return kAudioHardwareUnknownPropertyError;
+     if (len == 1) return 0;
+     if (capacity < len || !out) return kAudioHardwareBadPropertySizeError;
++    if (a->mSelector == kAudioObjectPropertyClass) volumeMark(8, 1);
++    if (a->mSelector == kAudioControlPropertyScope) volumeMark(15, 1);
+     UInt32 id;
+     Float32 level;
+     switch (a->mSelector) {
+@@ -223,6 +250,13 @@
+         };
+         /* The host can synchronously query us from this callback. */
+         if (host->PropertiesChanged(host, kVolume, 2, which)) volumeMark(7, 1);
++        if (atomic_load_explicit(&gAskedForDeviceLevel, memory_order_relaxed)) {
++            const AudioObjectPropertyAddress legacy[] = {
++                {'volm', kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMaster},
++                {'vold', kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMaster}
++            };
++            if (host->PropertiesChanged(host, kDevice, 2, legacy)) volumeMark(7, 2);
++        }
+     }
+     return 0;
+ }
+@@ -307,6 +341,7 @@
+ static OSStatus
+ AddDeviceClient(AudioServerPlugInDriverRef d, AudioObjectID dev, const AudioServerPlugInClientInfo *ci)
+ {
++	if (dev == kDevice) volumeMark(12, 1);
+ 	(void)d; (void)dev; (void)ci;
+ 	return 0;
+ }
+@@ -339,6 +374,8 @@
+ propSize(AudioObjectID obj, const AudioObjectPropertyAddress *a)
+ {
+ 	if (!a) return 0;
++	AudioObjectPropertyAddress level;
++	if (deviceLevel(obj, a, &level)) return volumeSize(&level);
+ 	switch (obj) {
+ 	case kVolume: return volumeSize(a);
+ 	case kPlugIn:
+@@ -439,6 +476,13 @@
+ 		return kAudioHardwareUnknownPropertyError;
+ 	/* sample rate and formats accept their only value */
+ 	if (!out) return kAudioHardwareIllegalOperationError;
++	AudioObjectPropertyAddress level;
++	if (deviceLevel(obj, a, &level)) {
++		*out = volumeWritable(level.mSelector);
++		volumeMark(13, *out);
++		return 0;
++	}
++	if (obj == kVolume && volumeWritable(a->mSelector)) volumeMark(14, 1);
+ 	*out = (obj == kVolume && volumeWritable(a->mSelector)) ||
+ 	    (obj == kDevice && a->mSelector == kAudioDevicePropertyNominalSampleRate) ||
+ 	    (obj == kStream && (a->mSelector == kAudioStreamPropertyVirtualFormat ||
+@@ -473,6 +517,11 @@
+ 	if (propSize(obj, a) == 0)
+ 		return kAudioHardwareUnknownPropertyError;
+ 	if (!outSize || (!out && inSize)) return kAudioHardwareIllegalOperationError;
++	AudioObjectPropertyAddress level;
++	if (deviceLevel(obj, a, &level)) {
++		volumeMark(16, 1);
++		return volumeRead(&level, inSize, outSize, out);
++	}
+ 	switch (obj) {
+ 	case kVolume: return volumeRead(a, inSize, outSize, out);
+ 	case kPlugIn:
+@@ -514,7 +563,10 @@
+ 			PUT(UInt32, running);
+ 		}
+ 		case kAudioDevicePropertyDeviceCanBeDefaultDevice:
+-		case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: PUT(UInt32, 1);
++		case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
++			volumeMark(10, a->mScope == kAudioObjectPropertyScopeOutput ? 1 :
++			    a->mScope == kAudioObjectPropertyScopeInput ? 2 : 0);
++			PUT(UInt32, a->mScope != kAudioObjectPropertyScopeInput);
+ 		case kAudioDevicePropertyLatency:
+ 		case kAudioDevicePropertySafetyOffset:
+ 		case kAudioDevicePropertyIsHidden: PUT(UInt32, 0);
+@@ -566,6 +618,11 @@
+ 	(void)d; (void)pid; (void)qs; (void)q;
+ 	if (!a) return kAudioHardwareUnknownPropertyError;
+ 	if (obj == kVolume) return volumeWrite(a, inSize, in);
++	AudioObjectPropertyAddress level;
++	if (deviceLevel(obj, a, &level)) {
++		volumeMark(17, 1);
++		return volumeWrite(&level, inSize, in);
++	}
+ 	if (!in) return kAudioHardwareBadPropertySizeError;
+ 	if (obj == kDevice && a->mSelector == kAudioDevicePropertyNominalSampleRate && inSize == sizeof(Float64))
+ 		return (*(const Float64 *)in == kRate) ? 0 : kAudioHardwareIllegalOperationError;
+@@ -582,6 +639,7 @@
+ static OSStatus
+ StartIO(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt32 client)
+ {
++	if (dev == kDevice) volumeMark(11, 1);
+ 	(void)d; (void)dev; (void)client;
+ 	pthread_mutex_lock(&gLock);
+ 	if (gIORunning++ == 0) {

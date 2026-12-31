@@ -1,0 +1,17 @@
+[package]
+name = "sumire-pcm-hal"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+sumire-pcm = { path = ".." }
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
+opt-level = "s"

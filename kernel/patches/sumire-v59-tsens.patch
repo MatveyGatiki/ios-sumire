@@ -1,0 +1,20 @@
+--- a/osfmk/arm64/op2_snapshot.c
++++ b/osfmk/arm64/op2_snapshot.c
+@@ -489,6 +489,17 @@
+ 			}
+ 		}
+ 		op2_temp_max = mx;
++#if defined(ARM64_BOARD_SUMIRE)
++		/* USB serial normally attaches after the initial TSENS line.
++		 * Repeat the selected calibration mode without disclosing fuse data. */
++		if (tick==10 || tick==35 || tick==60) {
++			int peak=-1;
++			for (int i=0; i<16; ++i)
++				if (peak<0 && mx>-1000 && t[i]==mx) peak=i;
++			printf("Sumire TSENS two_point=%d valid=%d peak=%d max_c=%d throttled=%d\n",
++			    op2_t_calibrated,valid,peak,mx,op2_temp_throttled!=0);
++		}
++#endif
+ 		if (tick == 150) {
+ 			(void)op2_usb_probe();   /* again at 5 min: the boot-time lines can be overwritten in the ramoops ring */
+ 		}

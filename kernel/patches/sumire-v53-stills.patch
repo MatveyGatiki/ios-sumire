@@ -1,0 +1,11 @@
+--- a/bsd/kern/kdebug.c
++++ b/bsd/kern/kdebug.c
+@@ -1725,7 +1725,7 @@
+     if (!sumire_audio_lab_enabled()) return ENOENT;
+     struct proc *p=current_proc();
+     if (!p || strcmp(p->p_comm,"Preferences")) return EPERM;
+-    uint32_t stills_version=52;
++    uint32_t stills_version=53;
+     static unsigned announced;
+     if (__atomic_fetch_add(&announced,1u,__ATOMIC_RELAXED)<4)
+         printf("Sumire stills ready tick=%llu\n",mach_absolute_time());

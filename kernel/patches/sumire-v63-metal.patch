@@ -1,0 +1,119 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -649,8 +649,10 @@
+ + (id)imageWithCGImage:(CGImageRef)image scale:(CGFloat)scale orientation:(NSInteger)orientation;
+ + (id)iconImageWithDate:(id)date calendar:(id)calendar format:(int)format;
+ - (id)_applicationIconImageForFormat:(int)format precomposed:(BOOL)precomposed;
+-- (id)initWithName:(id)name fromBundle:(id)bundle;
+-- (id)iconImageWithName:(id)name scaleFactor:(double)scale displayGamut:(NSUInteger)gamut layoutDirection:(NSInteger)direction desiredSize:(CGSize)size;
++- (id)initWithURL:(id)url error:(NSError **)error;
++- (id)iconImageWithName:(id)name scaleFactor:(double)scale deviceIdiom:(NSInteger)idiom
++    deviceSubtype:(NSUInteger)subtype displayGamut:(NSInteger)gamut layoutDirection:(NSInteger)direction
++    sizeClassHorizontal:(NSInteger)h sizeClassVertical:(NSInteger)v desiredSize:(CGSize)size;
+ - (CGImageRef)image;
+ @end
+ 
+@@ -664,8 +666,9 @@
+ - (id)iconDisplayName:(id)icon forLocation:(NSInteger)location { return _name; }
+ - (id)localizedProductName { return _name; }
+ - (NSUInteger)iconPriority:(id)icon { return 1; }
+-- (BOOL)iconAllowsLaunch:(id)icon { return NO; }
+-- (BOOL)icon:(id)icon launchFromLocation:(NSInteger)where context:(id)context activationSettings:(id)settings actions:(id)actions { return NO; }
++/* NO here means cache cleaning in 16H81. Handle the tap locally. */
++- (BOOL)iconAllowsLaunch:(id)icon { return YES; }
++- (BOOL)icon:(id)icon launchFromLocation:(NSInteger)where context:(id)context activationSettings:(id)settings actions:(id)actions { return YES; }
+ - (BOOL)iconSupportsUninstall:(id)icon { return NO; }
+ - (BOOL)iconCompleteUninstall:(id)icon { return NO; }
+ - (BOOL)iconCanTightenLabel:(id)icon { return YES; }
+@@ -700,15 +703,19 @@
+     if (png) return png;
+     NSString *name=bundle.infoDictionary[@"CFBundleIcons"][@"CFBundlePrimaryIcon"][@"CFBundleIconName"];
+     id<S62Art> cat=[NSClassFromString(@"CUICatalog") alloc];
+-    if (!name || !S48_CHECK(cat,initWithName:fromBundle:,"@32@0:8@16@24")) return nil;
+-    cat=[cat initWithName:@"Assets" fromBundle:bundle];
+-    if (!S48_CHECK(cat,iconImageWithName:scaleFactor:displayGamut:layoutDirection:desiredSize:,
+-        "@64@0:8@16d24Q32q40{CGSize=dd}48")) return nil;
+-    for (int scale=3; scale>=2; --scale) {
+-        id<S62Art> rend=[cat iconImageWithName:name scaleFactor:scale displayGamut:0 layoutDirection:0 desiredSize:CGSizeMake(60,60)];
++    if (!name || !S48_CHECK(cat,initWithURL:error:,"@32@0:8@16^@24")) return nil;
++    cat=[cat initWithURL:[bundle.bundleURL URLByAppendingPathComponent:@"Assets.car"] error:NULL];
++    if (!S48_CHECK(cat,iconImageWithName:scaleFactor:deviceIdiom:deviceSubtype:displayGamut:layoutDirection:sizeClassHorizontal:sizeClassVertical:desiredSize:,
++        "@96@0:8@16d24q32Q40q48q56q64q72{CGSize=dd}80")) return nil;
++    BOOL rtl=[NSLocale characterDirectionForLanguage:NSLocale.preferredLanguages.firstObject]==NSLocaleLanguageDirectionRightToLeft;
++    for (int pass=0;pass<=1;++pass) {
++        id<S62Art> rend=[cat iconImageWithName:name scaleFactor:3 deviceIdiom:1 deviceSubtype:0
++            displayGamut:0 layoutDirection:pass ? 0 : (rtl ? 2 : 1) sizeClassHorizontal:0
++            sizeClassVertical:0 desiredSize:CGSizeMake(60,60)];
+         if (S48_CHECK(rend,image,"^{CGImage=}16@0:8")) {
+             CGImageRef ref=[rend image];
+-            if (ref) return [ui imageWithCGImage:ref scale:scale orientation:0];
++            if (ref && CGImageGetWidth(ref)==180 && CGImageGetHeight(ref)==180)
++                return [ui imageWithCGImage:ref scale:3 orientation:0];
+         }
+     }
+     return nil;
+@@ -809,7 +816,7 @@
+             uint64_t state[4];
+             if (getuid()!=501 || geteuid()!=501 || !s48_read(state)) return;
+             if (!attempt) {
+-                kernelLog("V62 home begin");
++                kernelLog("V63 home begin");
+                 dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+                     @autoreleasepool { s62_registration(); }
+                 });
+@@ -818,11 +825,12 @@
+             id<S62UI> ui=[cls sharedInstanceIfExists],model=[ui model],root=[model rootFolder];
+             id<S49Center> sb=[(Class<S49Center>)objc_getClass("SpringBoard") sharedApplication];
+             id<S49Center> lock=[(Class<S49Center>)objc_getClass("SBLockScreenManager") sharedInstance];
+-            if (!state[3] && root && lock && ![lock isUILocked] && [sb isShowingHomescreen] &&
++            BOOL active=!state[3] && root && lock && ![lock isUILocked] && [sb isShowingHomescreen] &&
+                 ![ui isEditing] && ![ui hasOpenFolder] && ![ui hasAnimatingFolder] &&
+-                ![ui isIconDragging] && ![ui isRootFolderScrolling]) {
++                ![ui isIconDragging] && ![ui isRootFolderScrolling];
++            if (active) {
+                 if ([ui hasRestrictedEnforcedLayout] || !s62_ready(ui,model,root)) {
+-                    kernelLog("V62 home unavailable");
++                    kernelLog("V63 home unavailable");
+                     return;
+                 }
+                 NSArray *names=[@"Music FaceTime MobileCal MobileMail Maps Weather MobileNotes Reminders Stocks News AppleTV MobileStore Books Home Tips Podcasts FindMyFriends Contacts Files Bridge VoiceMemos Compass Calculator Fitness" componentsSeparatedByString:@" "];
+@@ -831,25 +839,25 @@
+                 ++stats[status];
+                 if (status>1) {
+                     char msg[70];
+-                    snprintf(msg,sizeof msg,"V62 home slot=%u status=%u",cursor,status);
++                    snprintf(msg,sizeof msg,"V63 home slot=%u status=%u",cursor,status);
+                     kernelLog(msg);
+                 }
+                 if (cursor==names.count) {
+                     char msg[120];
+-                    snprintf(msg,sizeof msg,"V62 home placed=%u existing=%u missing=%u artwork=%u refused=%u rollback=%u",
++                    snprintf(msg,sizeof msg,"V63 home placed=%u existing=%u missing=%u artwork=%u refused=%u rollback=%u",
+                         stats[0],stats[1],stats[2],stats[3],stats[4],stats[5]);
+                     kernelLog(msg);
+                     return;
+                 }
+             }
+             if (attempt<145) {
+-                unsigned ms=cursor && !state[3] ? 75 : 1000;
++                unsigned ms=active ? 75 : 1000;
+                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,ms*NSEC_PER_MSEC),
+                     dispatch_get_main_queue(),^{ s62_home(attempt+1); });
+-            } else kernelLog("V62 home timeout");
++            } else kernelLog("V63 home timeout");
+         } @catch (__unused NSException *e) {
+             char msg[70];
+-            snprintf(msg,sizeof msg,"V62 home exception=%u",cursor);
++            snprintf(msg,sizeof msg,"V63 home exception=%u",cursor);
+             kernelLog(msg);
+         }
+     }
+@@ -911,7 +919,7 @@
+ 	gMtl = d;
+ 	op2_trace("G GPU rendering through op2mtl (%.60s)", M.device_name(d));
+     char version[112];
+-    snprintf(version, sizeof version, "V62 plugin=40 %.24s capture=off pso=64", getprogname());
++    snprintf(version, sizeof version, "V63 plugin=41 %.24s capture=off pso=64", getprogname());
+     kernelLog(version);
+     sumireAudioSchedule();
+ 

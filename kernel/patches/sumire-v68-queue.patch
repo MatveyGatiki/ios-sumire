@@ -1,0 +1,23 @@
+--- a/bsd/kern/kdebug.c
++++ b/bsd/kern/kdebug.c
+@@ -1781,8 +1781,10 @@
+ 	int err;
+ #if defined(ARM64_BOARD_SUMIRE)
+     if (__improbable(uap->code==0x2104b45cu && uap->arg1==0x534d3538u &&
+-                     uap->arg2>=1 && uap->arg2<=52 &&
++                     uap->arg2>=1 && uap->arg2<=65 &&
+                      (uap->arg2<=36 || uap->arg4<=(
++                        (uap->arg2>=59 && uap->arg2<=61) || uap->arg2==64 ? 480000u :
++                        uap->arg2==62 || uap->arg2==63 ? 0u :
+                         uap->arg2==49 || uap->arg2==52 ? 32u :
+                         uap->arg2==43 || uap->arg2==50 ? 3u :
+                         uap->arg2==44 || uap->arg2==51 ? 2u : 1u)) && uap->arg3<=0xffffffffULL &&
+@@ -1792,7 +1794,7 @@
+         static unsigned events;
+         if (uap->arg2==1)
+             __atomic_store_n(&s59_tone_seen,1u,__ATOMIC_RELEASE);
+-        if (__atomic_fetch_add(&events,1u,__ATOMIC_RELAXED)<48)
++        if (__atomic_fetch_add(&events,1u,__ATOMIC_RELAXED)<64)
+             printf("Sumire tone tick=%llu step=%u status=%d value=%u\n",
+                    mach_absolute_time(),(unsigned)uap->arg2,(int32_t)uap->arg3,(unsigned)uap->arg4);
+     }

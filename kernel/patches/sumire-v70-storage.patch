@@ -1,0 +1,295 @@
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -1803,17 +1803,17 @@
+ #include <libkern/crypto/sha2.h>
+ #include <libkern/zlib.h>
+ extern vm_offset_t ml_static_ptovirt(vm_offset_t);
+-#define SUMIRE_AUDIO_COUNT 9409u
+-#define SUMIRE_AUDIO_BYTES 38879233u
+-#define SUMIRE_WIRE_BYTES 8317851u
+-#define SUMIRE_ENCODED_BYTES 38916869u
+-static const uint8_t sumire_encoded_sha[32] = { 0xb8, 0x86, 0xba, 0xa1, 0xdf, 0xb1, 0xa2, 0xb0, 0x22, 0x55, 0xbe, 0xdc, 0xdd, 0x8d, 0x1c, 0xf6, 0x9d, 0x4c, 0x1e, 0x84, 0x73, 0xc6, 0xc3, 0x2d, 0x19, 0x50, 0x90, 0xb1, 0xf7, 0x17, 0x6a, 0x60 };
+-static const uint8_t sumire_wire_sha[32] = { 0x94, 0xd0, 0x19, 0xb1, 0x6c, 0xb2, 0xbe, 0xfd, 0xd2, 0x3f, 0x83, 0xb3, 0x51, 0x3b, 0x31, 0x8e, 0xe5, 0x6c, 0x2a, 0xbe, 0x0b, 0xbc, 0x47, 0x54, 0xe6, 0xa3, 0x8a, 0x87, 0xb3, 0xe6, 0x68, 0xb1 };
++#define SUMIRE_AUDIO_COUNT 9410u
++#define SUMIRE_AUDIO_BYTES 38883365u
++#define SUMIRE_WIRE_BYTES 8318512u
++#define SUMIRE_ENCODED_BYTES 38921005u
++static const uint8_t sumire_encoded_sha[32] = { 0x65, 0x47, 0x58, 0x0c, 0x2d, 0x57, 0x19, 0xbb, 0xac, 0x97, 0xa4, 0x12, 0xad, 0xff, 0x80, 0xd2, 0x88, 0x39, 0x3d, 0x6a, 0x73, 0x45, 0x7c, 0xe9, 0x94, 0x63, 0x6a, 0x9e, 0x3e, 0x07, 0xe6, 0xe1 };
++static const uint8_t sumire_wire_sha[32] = { 0x35, 0xe0, 0x9b, 0xc5, 0xda, 0x58, 0x96, 0x6d, 0x0a, 0xc1, 0x8f, 0x21, 0x9e, 0xc8, 0x4c, 0x2b, 0xed, 0xaf, 0xbd, 0x3f, 0xc3, 0xe1, 0xfc, 0x48, 0x39, 0x70, 0x51, 0x50, 0x01, 0x61, 0x5e, 0x72 };
+ #define SUMIRE_AUDIO_OLD 611u
+ #define SUMIRE_AUDIO_NEW 614u
+ #define SUMIRE_AUDIO_ENTRY 4132u
+ #define SUMIRE_AUDIO_START (20u + SUMIRE_AUDIO_OLD + SUMIRE_AUDIO_NEW)
+-static const uint8_t sumire_audio_sha[32] = { 0xab, 0xac, 0x6e, 0x2b, 0x12, 0x84, 0x41, 0x4f, 0xd1, 0x3f, 0x8a, 0xd6, 0x4b, 0x5b, 0x06, 0x9b, 0x15, 0xaa, 0x1b, 0xe5, 0xdd, 0x79, 0x72, 0xcf, 0x9d, 0x35, 0x37, 0x79, 0x1e, 0x83, 0xe1, 0x18 };
++static const uint8_t sumire_audio_sha[32] = { 0x80, 0x41, 0x40, 0x4e, 0x77, 0xd6, 0x22, 0x36, 0x95, 0xf3, 0x6f, 0x52, 0xf0, 0x83, 0xd8, 0x6b, 0x93, 0xca, 0x39, 0xaf, 0x7d, 0x9c, 0xde, 0x43, 0x0f, 0xe2, 0x43, 0xaf, 0x2b, 0x8a, 0x45, 0xe3 };
+ static uint8_t *sumire_audio_data;
+ static unsigned sumire_audio_seen;
+ static unsigned sumire_audio_lab, sumire_audio_file_read;
+@@ -2017,6 +2017,203 @@
+     return sumire_audio_prepare(out,SUMIRE_AUDIO_BYTES);
+ }
+ 
++/* Полная копия v70. Весь вход проверяется до первой распаковки.
++ * Таблица блоков лежит по возрастанию, ссылки ведут только на 2-КиБ
++ * фрагменты. Дежурный комплект из ramdisk сохраняется в случае отказа. */
++#define S70_BYTES 123781120u
++#define S70_N 75938u
++#define S70_PIECES 119054u
++#define S70_GROUPS 3721u
++#define S70_INDEX 1260u
++#define S70_DIR (S70_INDEX + S70_N*44u)
++#define S70_PAYLOAD (S70_DIR + S70_GROUPS*40u)
++#define S70_BLOCK 65536u
++#define S70_SLOTS 16u
++#define S70_EXTRA (S70_BYTES+SUMIRE_Z_ARENA+S70_SLOTS*S70_BLOCK)
++static const uint8_t s70_expected[32] = { 0x97, 0x69, 0x5a, 0xad, 0xff, 0x96, 0x3a, 0xdd, 0x92, 0x13, 0x4b, 0xca, 0x30, 0x66, 0xca, 0xfb, 0x24, 0x0b, 0x3f, 0xe8, 0x29, 0x47, 0x99, 0xa8, 0xeb, 0x5c, 0x99, 0x96, 0x09, 0x26, 0x29, 0x2b };
++static uint8_t s70_profile[SUMIRE_AUDIO_START];
++static uint8_t *s70_full;
++static unsigned s70_tags[S70_SLOTS];
++static unsigned s70_hits, s70_misses;
++extern int sumire_usb_profile(uint8_t *, unsigned, unsigned);
++_Static_assert(S70_BYTES<=160u*1024u*1024u && !(S70_BYTES % 8192u) &&
++    S70_N<=98304u && S70_PIECES<=S70_N*2u && S70_GROUPS==(S70_PIECES+31u)/32u &&
++    S70_INDEX==32u+SUMIRE_AUDIO_OLD+SUMIRE_AUDIO_NEW+3u &&
++    S70_PAYLOAD<S70_BYTES && S70_SLOTS>0 && !(S70_SLOTS&(S70_SLOTS-1u)), "stock dimensions");
++
++static unsigned
++s70_u32(const uint8_t *src)
++{
++    return sumire_audio_u32(src);
++}
++static const uint8_t *
++s70_record(const uint8_t *file, unsigned n)
++{
++    return file+S70_INDEX+44u*n;
++}
++static uint8_t *
++s70_slot(uint8_t *file, unsigned slot)
++{
++    return file+S70_BYTES+SUMIRE_Z_ARENA+slot*S70_BLOCK;
++}
++static int
++s70_inflate(uint8_t *file, unsigned group, unsigned slot)
++{
++    if (group>=S70_GROUPS || slot>=S70_SLOTS) return EINVAL;
++    const uint8_t *d=file+S70_DIR+group*40u;
++    unsigned start=s70_u32(d),n=s70_u32(d+4);
++    if (start<S70_PAYLOAD || start>=S70_BYTES || !n || n>S70_BLOCK+64u ||
++        n>S70_BYTES-start) return EINVAL;
++    struct s68_zip temp={file+S70_BYTES,0};
++    uint8_t *dst=s70_slot(file,slot);
++    z_stream stream={0};
++    stream.zalloc=s68_zalloc;
++    stream.zfree=s68_zfree;
++    stream.opaque=&temp;
++    stream.next_in=file+start;
++    stream.avail_in=n;
++    stream.next_out=dst;
++    stream.avail_out=S70_BLOCK;
++    if (inflateInit(&stream)!=Z_OK) return EIO;
++    int rc=inflate(&stream,Z_FINISH);
++    bool ok=rc==Z_STREAM_END && stream.total_in==n && !stream.avail_in &&
++        stream.total_out==S70_BLOCK && !stream.avail_out;
++    if (inflateEnd(&stream)!=Z_OK || !ok || !sumire_audio_matches(dst,S70_BLOCK,d+8))
++        return EIO;
++    return 0;
++}
++static bool
++s70_zero(const uint8_t *p,unsigned n)
++{
++    for (unsigned i=0;i<n;i++) if (p[i]) return false;
++    return true;
++}
++static int
++s70_check(uint8_t *file, unsigned bytes)
++{
++    if (!file || bytes!=S70_BYTES || !sumire_audio_matches(file,bytes,s70_expected))
++        return EINVAL;
++    if (memcmp(file,"SMPGD070",8) || s70_u32(file+8)!=S70_N ||
++        s70_u32(file+12)!=S70_PIECES || s70_u32(file+16)!=S70_GROUPS ||
++        s70_u32(file+20)!=S70_DIR || s70_u32(file+28) || !s70_zero(file+1257,3))
++        return EINVAL;
++    unsigned end=s70_u32(file+24);
++    if (end<=S70_PAYLOAD || end>bytes || bytes-end>=8192 ||
++        !s70_zero(file+end,bytes-end)) return EINVAL;
++    unsigned off=S70_PAYLOAD;
++    for (unsigned i=0;i<S70_GROUPS;i++) {
++        const uint8_t *d=file+S70_DIR+i*40u;
++        unsigned z=s70_u32(d+4);
++        if (s70_u32(d)!=off || !z || z>end-off || z>S70_BLOCK+64u) return EINVAL;
++        off+=z;
++    }
++    if (off!=end) return EINVAL;
++    unsigned seen=0,last=0;
++    for (unsigned i=0;i<S70_N;i++) {
++        const uint8_t *rec=s70_record(file,i);
++        unsigned block=s70_u32(rec);
++        uint64_t at=(uint64_t)block*4096;
++        if ((i && block<=last) || block>=1572864u ||
++            (at<SUMIRE_METAL_OFF+SUMIRE_METAL_SIZE && at+4096>SUMIRE_METAL_OFF))
++            return EINVAL;
++        last=block;
++        for (unsigned k=0;k<2;k++) {
++            unsigned frag=s70_u32(rec+36+4*k);
++            if (frag>=S70_PIECES || frag>seen) return EINVAL;
++            if (frag==seen) seen++;
++        }
++    }
++    if (seen!=S70_PIECES) return EINVAL;
++    for (unsigned i=0;i<S70_GROUPS;i++) if (s70_inflate(file,i,0)) return EIO;
++    unsigned used=((S70_PIECES-1u)%32u+1u)*2048u;
++    uint8_t *tmp=s70_slot(file,0);
++    if (!s70_zero(tmp+used,S70_BLOCK-used)) return EINVAL;
++    printf("Sumire v70 groups=%u pieces=%u verified\n",S70_GROUPS,S70_PIECES);
++    /* Только CMD18, не больше 128 секторов за обращение. Не обращаемся
++     * к страницам вне списка. Валидация оригинала на устройстве обязательна. */
++    for (unsigned i=0;i<S70_N;) {
++        const uint8_t *rec=s70_record(file,i);
++        unsigned block=s70_u32(rec),run=1;
++        while (run<16 && i+run<S70_N && s70_u32(rec+44*run)==block+run) run++;
++        uint64_t offset=(uint64_t)block*8;
++        if (op2_emmc.first_block>UINT32_MAX-offset-(run*8u-1u) ||
++            sdhc_read_multi_block((uint32_t)(op2_emmc.first_block+offset),tmp,run*8u)) return EIO;
++        for (unsigned k=0;k<run;k++) {
++            if (!sumire_audio_matches(tmp+4096*k,4096,rec+44*k+4)) {
++                printf("Sumire v70 base mismatch index=%u\n",i+k);
++                return EIO;
++            }
++        }
++        if ((i>>14)!=((i+run)>>14)) printf("Sumire v70 base checked=%u\n",i+run);
++        i+=run;
++    }
++    memset(file+S70_BYTES,0,S70_EXTRA-S70_BYTES);
++    return 0;
++}
++
++/* Один потребитель под мьютексом eMMC. Не выделяем память при чтении.
++ * Строка кэша действительна лишь после сверки хеша распакованной группы. */
++static int
++s70_fetch(uint64_t offset, uint32_t bytes, uint8_t *out)
++{
++    if (!s70_full || !out || offset>=6442450944ULL || bytes>6442450944ULL-offset)
++        return EINVAL;
++    uint64_t end=offset+bytes;
++    unsigned lo=0,hi=S70_N;
++    while (lo<hi) {
++        unsigned mid=lo+(hi-lo)/2;
++        if (s70_u32(s70_record(s70_full,mid))<offset/4096) lo=mid+1;
++        else hi=mid;
++    }
++    for (;lo<S70_N;lo++) {
++        const uint8_t *rec=s70_record(s70_full,lo);
++        uint64_t block=(uint64_t)s70_u32(rec)*4096;
++        if (block>=end) break;
++        for (unsigned k=0;k<2;k++) {
++            uint64_t start=block+k*2048;
++            if (start>=end || start+2048<=offset) continue;
++            unsigned frag=s70_u32(rec+36+k*4);
++            if (frag>=S70_PIECES) return EIO;
++            unsigned group=frag/32u,slot=group&(S70_SLOTS-1u);
++            if (s70_tags[slot]!=group+1u) {
++                s70_tags[slot]=0;
++                if (s70_inflate(s70_full,group,slot)) return EIO;
++                s70_tags[slot]=group+1u;
++                __atomic_fetch_add(&s70_misses,1u,__ATOMIC_RELAXED);
++            } else __atomic_fetch_add(&s70_hits,1u,__ATOMIC_RELAXED);
++            uint64_t first=offset>start ? offset : start;
++            uint64_t last=end<start+2048 ? end : start+2048;
++            memcpy(out+(first-offset),s70_slot(s70_full,slot)+(frag%32)*2048+(first-start),last-first);
++        }
++    }
++    return 0;
++}
++
++static bool
++s70_boot(vm_offset_t *base,vm_size_t prefix)
++{
++    vm_size_t length=round_page(prefix+S70_EXTRA);
++    if (kmem_alloc_flags(kernel_map,base,length,VM_KERN_MEMORY_BSD,
++                         KMA_NOPAGEWAIT | KMA_ZERO)!=KERN_SUCCESS) {
++        printf("Sumire v70 USB insufficient RAM\n");
++        return false;
++    }
++    uint8_t *file=(uint8_t *)(*base+prefix);
++    int err=sumire_usb_profile(file,S70_BYTES,0x97695aadu);
++    if (!err) err=s70_check(file,S70_BYTES);
++    if (err) {
++        kmem_free(kernel_map,*base,length);
++        *base=0;
++        printf("Sumire v70 full rejected rc=%d fallback=13\n",err);
++        return false;
++    }
++    memset(s70_tags,0,sizeof s70_tags);
++    memcpy(s70_profile+20,file+32,SUMIRE_AUDIO_OLD+SUMIRE_AUDIO_NEW);
++    s70_full=file;
++    printf("Sumire v70 full ready pages=%u groups=%u bytes=%u\n",S70_N,S70_GROUPS,S70_BYTES);
++    return true;
++}
++
+ /* The shim places the extra segment immediately after md0 and before
+  * the device tree. It is not part of the writable RAM disk. Match both
+  * boundaries and the pinned contents before using any application blocks. */
+@@ -2066,12 +2263,14 @@
+     vm_size_t pool=SUMIRE_RC_INITIAL*SUMIRE_RC_PAGE;
+     vm_offset_t base=0;
+     vm_size_t allocationSize=round_page(maps+pool+(trial ? SUMIRE_ENCODED_BYTES : 0));
+-    if (kmem_alloc_flags(kernel_map,&base,allocationSize,
++    bool full=trial && length==SUMIRE_WIRE_BYTES &&
++        sumire_audio_matches(bundle,length,sumire_wire_sha) && s70_boot(&base,maps+pool);
++    if (!full && kmem_alloc_flags(kernel_map,&base,allocationSize,
+         VM_KERN_MEMORY_BSD,KMA_NOPAGEWAIT | KMA_ZERO)!=KERN_SUCCESS) {
+         printf("Sumire volatile: allocation failed, refusing mount\n");
+         return ENOMEM;
+     }
+-    if (trial && s68_unpack((uint8_t *)(base+maps),(uint8_t *)(base+maps+pool),bundle,length)) {
++    if (trial && !full && s68_unpack((uint8_t *)(base+maps),(uint8_t *)(base+maps+pool),bundle,length)) {
+         kmem_free(kernel_map,base,allocationSize);
+         base=0;
+         trial=false;
+@@ -2084,17 +2283,17 @@
+     }
+     sumire_rc_limit=trial ? SUMIRE_RC_SLOTS : SUMIRE_RC_CONTROL_SLOTS;
+     if (trial) {
+-        printf("Sumire zlib packed=%u expanded=%u\n",length,SUMIRE_AUDIO_BYTES);
+-        printf("Sumire v69: scratch 16 MiB, limit 192 MiB in RAM\n");
++        if (!full) printf("Sumire zlib packed=%u expanded=%u\n",length,SUMIRE_AUDIO_BYTES);
++        printf("Sumire v70: scratch 16 MiB, limit 192 MiB in RAM\n");
+     }
+     sumire_rc_index = (uint16_t *)base;
+     sumire_rc_valid = (uint8_t *)(sumire_rc_index + SUMIRE_RC_PAGES);
+     sumire_rc_pages = (uint8_t *)base + maps;
+     sumire_rc_seed();
+     if (sumire_rc_mode == 3) {
+-        sumire_audio_data = sumire_rc_pages + pool;
++        sumire_audio_data = full ? s70_profile : sumire_rc_pages + pool;
+         __atomic_store_n(&sumire_audio_lab, 1u, __ATOMIC_RELEASE);
+-        printf("Sumire audio: validated %u root blocks in RAM\n", SUMIRE_AUDIO_COUNT);
++        printf("Sumire audio: validated %u root blocks in RAM\n", full ? S70_N : SUMIRE_AUDIO_COUNT);
+     }
+     printf("Sumire volatile: mode=%d var_ram_mib=%u persistent=0\n", sumire_rc_mode, sumire_rc_limit / 256);
+     return 0;
+@@ -2333,7 +2532,13 @@
+ #if defined(ARM64_BOARD_SUMIRE)
+     if (!error && root) {
+         sumire_metal_read(off, count, vaddr);
+-        sumire_audio_read(off, count, (uint8_t *)vaddr);
++        if (s70_full) {
++            error=s70_fetch(off,count,(uint8_t *)vaddr);
++            if (error) {
++                buf_setresid(bp,count);
++                printf("Sumire v70 group read failed rc=%d\n",error);
++            } else if (!sumire_audio_seen++) printf("Sumire audio: first RAM root read\n");
++        } else sumire_audio_read(off, count, (uint8_t *)vaddr);
+     }
+     if (!error && read && minor(dev) == 1 && sumire_rc_mode >= 2 &&
+         !sumire_rc_fetch(off, count, (uint8_t *)vaddr, false)) {
+@@ -2864,6 +3069,9 @@
+             !!(sumire_ui_services & 8192), !!(sumire_ui_services & 16384),
+             !!(sumire_ui_services & 1024), !!(sumire_ui_services & 2048),
+             !!(sumire_ui_services & 4096), !!(sumire_ui_services & 32768));
++    if (s70_full && (id==1 || !(id%16)))
++        printf("Sumire v70 cache hit=%u miss=%u\n",
++            __atomic_load_n(&s70_hits,__ATOMIC_RELAXED),__atomic_load_n(&s70_misses,__ATOMIC_RELAXED));
+     printf("Sumire UI stacks end %u tick=%llu\n", id, mach_absolute_time());
+ }
+ 

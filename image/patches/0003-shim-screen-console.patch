@@ -1,0 +1,43 @@
+Патч шима под sumire: зеркалировать ключевые сообщения на панель.
+
+Зачем: шим печатает только в ramoops (RAM по адресу из RAMOOPS_CONSOLE), а на Z5
+прочитать её без root/TWRP нельзя. Экранная консоль (console.c) в базе есть, но
+нигде не вызывается. Патч добавляет несколько вызовов con_hex32/con_str:
+   SUM SHIM alive, entry, EL, магия FDT, адреса initrd, результат loader_boot.
+
+Это позволяет судить о первом запуске по экрану телефона.
+
+Применять из корня репозитория Veerhooda/iOS: patch -p1 < 0003-shim-screen-console.patch
+diff --git a/shim/main.c b/shim/main.c
+index 5738652..8b7e55e 100644
+--- a/shim/main.c
++++ b/shim/main.c
+@@ -145,6 +145,7 @@ void shim_main(uint64_t fdt_addr, uint64_t entry_pc)
+ 	is_qemu = (entry_pc >= 0x40000000UL);
+ 	/* 1. Initialize Ramoops console */
+ 	ramoops_init();
++	con_str("SUM SHIM", "alive");
+ 	ramoops_puts("\n=======================================================\n");
+ 	ramoops_puts("  [ONEPLUS2-SHIM] M2 Bootloader & XNU Stage Active\n");
+ 	ramoops_puts("=======================================================\n");
+@@ -163,6 +164,11 @@ void shim_main(uint64_t fdt_addr, uint64_t entry_pc)
+ 	ramoops_hex(__builtin_bswap32(fdt_magic), 8);
+ 	ramoops_puts("\n");
+ 
++	/* Зеркало на панель: на sumire ramoops иначе не прочитать. */
++	con_hex32("entry", (uint32_t)entry_pc);
++	con_hex32("EL", el);
++	con_hex32("fdt magic", __builtin_bswap32(fdt_magic));
++
+ 	/* 2. Check for OP2XNU01 payload in ramdisk */
+ 	uint64_t rd_start = 0, rd_end = 0;
+ 	if (fdt_chosen_u64(fdt_addr, "linux,initrd-start", &rd_start) &&
+@@ -174,6 +180,8 @@ void shim_main(uint64_t fdt_addr, uint64_t entry_pc)
+ 		ramoops_puts(" (Length: ");
+ 		ramoops_hex(rd_end - rd_start, 8);
+ 		ramoops_puts(" bytes)\n");
++		con_hex32("initrd", (uint32_t)rd_start);
++		con_hex32("rd size", (uint32_t)(rd_end - rd_start));
+ 
+ 		const char *magic = (const char *)rd_start;
+ 		if (magic[0] == 'O' && magic[1] == 'P' && magic[2] == '2' &&

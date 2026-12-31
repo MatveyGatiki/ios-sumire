@@ -1,0 +1,50 @@
+--- a/bsd/kern/kdebug.c
++++ b/bsd/kern/kdebug.c
+@@ -1717,6 +1717,30 @@
+ }
+ SYSCTL_PROC(_kern, OID_AUTO, sumire_click, CTLTYPE_OPAQUE|CTLFLAG_RD|CTLFLAG_LOCKED,
+     0,0,s48_info,"S,sumire_click","Sumire v51 short key, readback, stroke and blank");
++/* Read-only gate for the mobile AudioQueue probe. Allow three seconds
++ * after the UI starts presenting, independent of any gesture. */
++static uint64_t s58_ready_at;
++void sumire_tone_ready(void);
++void
++sumire_tone_ready(void)
++{
++    if (sumire_audio_lab_enabled())
++        __atomic_store_n(&s58_ready_at, mach_absolute_time()+57600000ULL, __ATOMIC_RELEASE);
++}
++static int
++s58_status SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++    if (req->newptr) return EPERM;
++    if (!sumire_audio_lab_enabled()) return ENOENT;
++    struct proc *p=current_proc();
++    if (!p || strcmp(p->p_comm,"sumiretone")) return EPERM;
++    uint64_t at=__atomic_load_n(&s58_ready_at,__ATOMIC_ACQUIRE);
++    uint32_t value=at && mach_absolute_time()>=at ? 58 : 0;
++    return SYSCTL_OUT(req,&value,sizeof(value));
++}
++SYSCTL_PROC(_kern, OID_AUTO, sumire_tone, CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED,
++    0,0,s58_status,"I","Sumire AudioQueue probe readiness");
+ static int
+ s51_stills SYSCTL_HANDLER_ARGS
+ {
+@@ -1748,6 +1772,16 @@
+ {
+ 	int err;
+ #if defined(ARM64_BOARD_SUMIRE)
++    if (__improbable(uap->code==0x2104b45cu && uap->arg1==0x534d3538u &&
++                     uap->arg2>=1 && uap->arg2<=19 && uap->arg3<=0xffffffffULL &&
++                     (uap->arg4<=480000 || ((uap->arg2==11 || uap->arg2==12) &&
++                                              uap->arg4==0xffffffffULL)) &&
++                     p && !strcmp(p->p_comm,"sumiretone") && sumire_audio_lab_enabled())) {
++        static unsigned events;
++        if (__atomic_fetch_add(&events,1u,__ATOMIC_RELAXED)<24)
++            printf("Sumire tone tick=%llu step=%u status=%d value=%u\n",
++                   mach_absolute_time(),(unsigned)uap->arg2,(int32_t)uap->arg3,(unsigned)uap->arg4);
++    }
+     /* PCM windows from the development HAL. Count complete frames only.
+      * No sample bytes, application names or buffers cross this interface. */
+     if (__improbable(uap->code == 0x2104b458u && uap->arg1 == 0x534d3536u &&

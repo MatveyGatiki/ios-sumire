@@ -1,0 +1,117 @@
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -824,7 +824,7 @@
+     PE_parse_boot_argn("sumire_stack", &stackMode, sizeof(stackMode));
+     fLab = (stackMode == 4);
+     if (fLab) s45_mmcc=mmcc;
+-    if (fLab) IOLog("Sumire v46: display lab, A filter=0 samples=1 pace=V read=W tx=F use=I check=X panel=E sync=1\n");
++    if (fLab) IOLog("Sumire v47: display lab, A filter=0 samples=1 pace=V read=W tx=F use=I check=X panel=E sync=1\n");
+ 	fVsync->setTimeoutUS(OP2_FB_VSYNC_US);
+ 
+ 	IOLog("OP2 FB: fPixels=0x%lx fPhys=0x%llx %ux%u stride=%u\n",
+@@ -2354,6 +2354,8 @@
+     unsigned swap, epoch, total, missing, bypass, planned, hit, late, watchdog;
+     unsigned stopped, deferred, peak, hist[5], wired, faults, span;
+     bool asleep;
++    uint64_t primeWake, primeTick;
++    unsigned launchMode, launchPhase;
+ } s45;
+ static void
+ s45_wire(AppleCLCD *fb, uint64_t now)
+@@ -2426,15 +2428,54 @@
+         s46.generation==__atomic_load_n(&s45_generation,__ATOMIC_ACQUIRE);
+ }
+ static bool
+-s46_route(AppleCLCD *fb)
+-{
+-    return fb->fUserlandTookOver && fb->fPresentNow && s44.real && s44.eligible &&
++s47_normal(AppleCLCD *fb)
++{
++    return fb->fUserlandTookOver && fb->fPresentNow && s44.eligible &&
+         s44.mode=='E' && !s44.active && !s44.queued && s44_path(fb) &&
+         !sumire_tx_select(0) && sumire_spacing()==300000ULL &&
+         s44_eligible(fb->fWidth,fb->fHeight,fb->fRowBytes,fb->fBufPhys[0],fb->fBufPhys[1],
+             fb->fFrontBuf,fb->fActivePipe[5]) && fb->fActivePipe[9]==S44_ROW &&
+         fb->fActivePipe[12]==S44_RGB && fb->fActivePipe[13]==S44_PACK;
+ }
++static bool
++s46_route(AppleCLCD *fb)
++{
++    return s44.real && s47_normal(fb);
++}
++/* After blanking s44.real is zero. Restart only the existing TE reader
++ * once per logical wake. Keep the display dark for replay and all tests
++ * until noteKick sees the first actual swap. No transfer from this path. */
++static void
++s47_prime(AppleCLCD *fb,uint64_t now)
++{
++    if (s45_select!=1 || s46.mode) return;
++    IOLockLock(fb->fLock);
++    uint64_t wake=fb->fWakeAt;
++    bool ready=wake && now>=wake && now>=fb->fLightAt &&
++        !fb->fPowerOff && !fb->fNeedBlank && !fb->fFlipPending &&
++        wake!=s45.primeWake && s47_normal(fb);
++    if (ready) {
++        s45.primeWake=wake;
++        s45.primeTick=now;
++        /* Paired with power transitions under fLock. The normal display
++         * path owns thread creation. Never create or wait for a thread here. */
++        __atomic_store_n(&s45_demand,now+1500*S45_MS,__ATOMIC_RELEASE);
++    }
++    IOLockUnlock(fb->fLock);
++    if (ready) IOLog("Sumire wakeprime tick=%llu wake=%llu\n",now,wake);
++}
++static bool
++s47_can_arm(AppleCLCD *fb,uint64_t now)
++{
++    IOLockLock(fb->fLock);
++    uint64_t wake=fb->fWakeAt;
++    bool allowed=!fb->fPowerOff && !fb->fNeedBlank && now>=fb->fLightAt &&
++        (!wake || (s45_select==1 && wake==s45.primeWake && now>=s45.primeTick &&
++                   !s46.mode && s47_normal(fb)));
++    IOLockUnlock(fb->fLock);
++    return allowed;
++}
++
+ static unsigned
+ s46_series(AppleCLCD *fb,uint64_t now,unsigned request)
+ {
+@@ -2590,6 +2631,7 @@
+             s45_clear();
+             s45.wired=0;
+         }
++        s47_prime(fb,now);
+         return;
+     }
+     s45.asleep=false;
+@@ -2630,7 +2672,7 @@
+ {
+     s45_clear();
+     if (!swap || !fb->fPresentNow || !s44.eligible || s44.mode!='E' || s44.active ||
+-        !s45_select || s45_dark(fb,now) || !s44_path(fb)) return false;
++        !s45_select || !s47_can_arm(fb,now) || !s44_path(fb)) return false;
+     s45_demand_edge(now);
+     if (s45_select==6 || sumire_tx_select(0) || sumire_spacing()!=300000ULL) {
+         ++s45.bypass;
+@@ -2656,7 +2698,9 @@
+     s46_real(swap,after);
+     if (!swap) { s45_clear(); return; }
+     ++s45.total;
+-    ++s45.hist[s45_phase(s45_read_sample(),after)];
++    s45.launchPhase=s45_phase(s45_read_sample(),after);
++    s45.launchMode=s45.swap==swap ? s45.pending.mode : 0;
++    ++s45.hist[s45.launchPhase];
+     /* The launch is bracketed by the clock reads immediately before
+      * CTL_FLUSH and after CTL_START. Discard wide spans as timing hits. */
+     bool wide=before>after || after-before>S45_MS/10;
+@@ -2796,6 +2840,10 @@
+     }
+     if (first)
+         IOLog("Sumire kick id=%u swap=%u tick=%llu dt_us=%llu\n", seq, id, now, (now - start) * 10 / 192);
++    if (wake && fLab)
++        IOLog("Sumire wakephase tick=%llu wake=%llu prime=%llu mode=%u plan=%u phase=%u\n",
++            now,wake,s45.primeWake==wake ? s45.primeTick : 0ULL,
++            s45_select,s45.launchMode,s45.launchPhase);
+     if (wake)
+         IOLog("Sumire wake first kick tick=%llu age_ms=%llu\n", now, (now - wake) / 19200);
+ }

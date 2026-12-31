@@ -1,0 +1,1011 @@
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -595,8 +595,8 @@
+ /* Start at the actual mounted HFS root. Each lookup is one fixed
+  * component so that NOFOLLOW also protects intermediate directories.
+  * The file ID can change when launchd replaces a plist atomically.
+- * The parent, type, owners, permissions, length and all bytes are still
+- * pinned. No absolute path lookup through an in-progress mount. */
++ * Keep the exact 611-byte fixture check. A second, strictly validated
++ * profile also requires its original ID. No mount-time absolute lookup. */
+ extern bool sumire_volatile_profiles(dev_t, const uint8_t **, const uint8_t **);
+ static int
+ sumire_profile_lookup(mount_t mp, vfs_context_t ctx, vnode_t *found, unsigned *step)
+@@ -648,6 +648,186 @@
+     *found=parent;
+     return 0;
+ }
++/* v44. This one additional fixture length has been observed on the
++ * volatile HFS mount. Accept only a flat dictionary of Apple service
++ * booleans containing all 18 original decisions. No untrusted lengths
++ * become allocations, recursion or file offsets. No contents in the log. */
++enum { S44_LEN=1112, S44_CAP=S44_LEN+3, S44_KEYS=40, S44_OBJECTS=S44_KEYS+3 };
++struct s44_profile {
++    uint16_t pos[S44_KEYS], len[S44_KEYS];
++    unsigned format, n, mask, target, kind, replacement, edit, matched;
++};
++static bool
++s44_key(const uint8_t *buf, unsigned pos, unsigned len, bool value, struct s44_profile *d)
++{
++    static const char *const names[]={
++        "com.apple.mediaserverd", "com.apple.CrashHousekeeping", "com.apple.DumpBasebandCrash",
++        "com.apple.DumpPanic", "com.apple.OTACrashCopier", "com.apple.ProxiedCrashCopier.ProxyingDevice",
++        "com.apple.ReportCrash", "com.apple.ReportCrash.Jetsam", "com.apple.ReportCrash.SimulateCrash",
++        "com.apple.aggregated", "com.apple.aggregated.addaily", "com.apple.analyticsd",
++        "com.apple.atc", "com.apple.bluetoothd", "com.apple.crash_mover", "com.apple.crashreportcopymobile",
++        "com.apple.fairplayd.H2", "com.apple.spindump"
++    };
++    if (d->n>=S44_KEYS || len<=10 || len>127 || memcmp(buf+pos,"com.apple.",10)) return false;
++    for (unsigned j=10;j<len;++j) {
++        uint8_t c=buf[pos+j];
++        if (!((c>='A' && c<='Z') || (c>='a' && c<='z') || (c>='0' && c<='9') ||
++            c=='-' || c=='_' || c=='.')) return false;
++    }
++    for (unsigned i=0;i<d->n;++i)
++        if (d->len[i]==len && !memcmp(buf+d->pos[i],buf+pos,len)) return false;
++    d->pos[d->n]=(uint16_t)pos;
++    d->len[d->n++]=(uint16_t)len;
++    for (unsigned i=0;i<sizeof(names)/sizeof(names[0]);++i) {
++        if (strlen(names[i])!=len || memcmp(names[i],buf+pos,len)) continue;
++        if (!i) d->target=value ? 1u : 2u;
++        if (value || !i) {
++            d->mask|=1u<<i;
++            ++d->matched;
++        }
++        break;
++    }
++    return true;
++}
++static bool
++s44_take(const uint8_t *p, unsigned n, unsigned *at, const char *word)
++{
++    unsigned len=(unsigned)strlen(word);
++    if (*at>n || len>n-*at || memcmp(p+*at,word,len)) return false;
++    *at+=len;
++    return true;
++}
++static void
++s44_space(const uint8_t *p, unsigned n, unsigned *i)
++{
++    while (*i<n && (p[*i]==' ' || p[*i]=='\n' || p[*i]=='\t' || p[*i]=='\r')) ++*i;
++}
++static bool
++s44_xml(const uint8_t *p, unsigned n, struct s44_profile *d)
++{
++    unsigned i=0;
++    s44_space(p,n,&i);
++    if (s44_take(p,n,&i,"<?xml version=\"1.0\" encoding=\"UTF-8\"?>")) s44_space(p,n,&i);
++    if (s44_take(p,n,&i,"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">"))
++        s44_space(p,n,&i);
++    if (!s44_take(p,n,&i,"<plist version=\"1.0\">")) return false;
++    s44_space(p,n,&i);
++    if (!s44_take(p,n,&i,"<dict>")) return false;
++    for (;;) {
++        s44_space(p,n,&i);
++        if (s44_take(p,n,&i,"</dict>")) break;
++        if (!s44_take(p,n,&i,"<key>")) return false;
++        unsigned k=i;
++        while (i<n && p[i]!='<') ++i;
++        unsigned len=i-k;
++        if (!s44_take(p,n,&i,"</key>")) return false;
++        s44_space(p,n,&i);
++        unsigned v=i;
++        bool active=s44_take(p,n,&i,"<true/>");
++        if (!active && !s44_take(p,n,&i,"<false/>")) return false;
++        unsigned target=d->target;
++        if (!s44_key(p,k,len,active,d)) return false;
++        if (!target && d->target) d->edit=v;
++    }
++    s44_space(p,n,&i);
++    if (!s44_take(p,n,&i,"</plist>")) return false;
++    s44_space(p,n,&i);
++    return i==n;
++}
++static unsigned
++s44_word(const uint8_t *p)
++{
++    return (unsigned)p[0]*256u+p[1];
++}
++/* bplist00 subset emitted by the test fixture builder. Exactly one
++ * dictionary, one-byte references, contiguous ASCII keys and one or
++ * two shared booleans. Reject holes, duplicate objects and aliases. */
++static bool
++s44_binary(const uint8_t *p, unsigned n, struct s44_profile *d)
++{
++    const uint8_t *t=p+n-32;
++    unsigned count=t[15], table=s44_word(t+30);
++    for (unsigned j=0;j<30;++j)
++        if (j!=6 && j!=7 && j!=15 && t[j]) return false;
++    if (t[6]!=2 || t[7]!=1 || count<20 || count>S44_OBJECTS ||
++        table+count*2!=n-32 || p[8]!=0xdf || p[9]!=0x10) return false;
++    unsigned keys=p[10], base=11+2*keys;
++    if (keys<18 || keys>S44_KEYS || (count!=keys+2 && count!=keys+3) || base>table) return false;
++    unsigned off[S44_OBJECTS+1];
++    off[count]=table;
++    for (unsigned j=0;j<count;++j) {
++        off[j]=s44_word(p+table+j*2);
++        if (off[j]>=table || (j && off[j]<=off[j-1])) return false;
++    }
++    if (off[0]!=8 || off[1]!=base) return false;
++    unsigned truth=0,other=0;
++    for (unsigned j=keys+1;j<count;++j) {
++        if (off[j]+1!=off[j+1]) return false;
++        if (p[off[j]]==9 && !truth) truth=j;
++        else if (p[off[j]]==8 && !other) other=j;
++        else return false;
++    }
++    if (!truth) return false;
++    bool used_other=false;
++    for (unsigned j=0;j<keys;++j) {
++        unsigned k=off[j+1],end=off[j+2],v=11+keys+j;
++        if (p[11+j]!=j+1 || (p[k]&0xf0)!=0x50) return false;
++        unsigned len=p[k++]&15;
++        if (len==15) {
++            if (k+2>end || p[k++]!=0x10) return false;
++            len=p[k++];
++            if (len<15) return false;
++        }
++        if (k+len!=end || (p[v]!=truth && (!other || p[v]!=other))) return false;
++        if (p[v]==other) used_other=true;
++        unsigned target=d->target;
++        if (!s44_key(p,k,len,p[v]==truth,d)) return false;
++        if (!target && d->target) d->edit=v;
++    }
++    d->replacement=other;
++    return !other || used_other;
++}
++static bool
++s44_parse(const uint8_t *p, unsigned n, struct s44_profile *d)
++{
++    bzero(d,sizeof(*d));
++    if (n<S44_LEN || n>S44_CAP) return false;
++    bool binary=!memcmp(p,"bplist00",8);
++    d->format=binary ? 2u : (p[0]=='<' ? 1u : 0u);
++    if (!(binary ? s44_binary(p,n,d) : s44_xml(p,n,d))) return false;
++    d->kind=1;
++    return d->mask==0x3ffffu && d->target && d->edit;
++}
++static unsigned
++s44_transform(uint8_t *p, unsigned n, struct s44_profile *d)
++{
++    if (n!=S44_LEN || !s44_parse(p,n,d) || d->target!=1) return 0;
++    if (d->format==2) {
++        if (!d->replacement) {
++            unsigned table=s44_word(p+n-2), count=p[n-17];
++            /* Append a shared false and its offset, leaving all old
++             * offsets unchanged, including the true shared by other jobs. */
++            memmove(p+n-29,p+n-32,32);
++            memmove(p+table+1,p+table,count*2);
++            p[table]=8;
++            p[n-31]=(uint8_t)(table>>8);
++            p[n-30]=(uint8_t)table;
++            n+=3;
++            p[n-17]=(uint8_t)(count+1);
++            p[n-2]=(uint8_t)((table+1)>>8);
++            p[n-1]=(uint8_t)(table+1);
++            d->replacement=count;
++        }
++        p[d->edit]=(uint8_t)d->replacement;
++    } else {
++        memmove(p+d->edit+8,p+d->edit+7,n-d->edit-7);
++        memcpy(p+d->edit,"<false/>",8);
++        ++n;
++    }
++    struct s44_profile check;
++    if (!s44_parse(p,n,&check) || check.target!=2 || d->n!=check.n) return 0;
++    return n;
++}
+ static void
+ sumire_audio_profile(mount_t mp, vnode_t device)
+ {
+@@ -661,7 +841,7 @@
+     unsigned step=0, stage=1, mask=0;
+     int error=sumire_profile_lookup(mp,ctx,&vp,&step);
+     int residual=0;
+-    uint8_t data[614];
++    uint8_t *data=NULL;
+     struct vnode_attr va;
+     bzero(&va,sizeof(va));
+     if (error) goto done;
+@@ -685,33 +865,51 @@
+     if (va.va_gid) mask|=64u;
+     if ((va.va_mode & 07777)!=0644) mask|=128u;
+     if (va.va_nlink!=1) mask|=256u;
+-    if (va.va_data_size!=611) mask|=512u;
++    if (va.va_data_size!=611 && va.va_data_size!=S44_LEN) mask|=512u;
++    if (va.va_data_size==S44_LEN && va.va_fileid!=18673) mask|=1024u;
+     if (mask) { error=EINVAL; goto done; }
+-    stage = 3;
+-    error = vn_rdwr(UIO_READ, vp, (caddr_t)data, 611, 0, UIO_SYSSPACE, 0,
+-        vfs_context_ucred(ctx), &residual, current_proc());
+-    if (error || residual || memcmp(data, stock, 611)) {
+-        if (!error) error = EINVAL;
+-        goto done;
+-    }
+-    stage = 4;
+-    memcpy(data, audio, sizeof(data));
+-    error = vn_rdwr(UIO_WRITE, vp, (caddr_t)data, sizeof(data), 0, UIO_SYSSPACE, IO_UNIT | IO_SYNC,
+-        vfs_context_ucred(ctx), &residual, current_proc());
++    stage=3;
++    data=kalloc(2*S44_CAP);
++    if (!data) { error=ENOMEM; goto done; }
++    unsigned length=(unsigned)va.va_data_size;
++    error=vn_rdwr(UIO_READ,vp,(caddr_t)data,(int)length,0,UIO_SYSSPACE,0,
++        vfs_context_ucred(ctx),&residual,current_proc());
+     if (error || residual) {
+         if (!error) error=EIO;
+         goto done;
+     }
+-    stage = 5;
+-    bzero(data, sizeof(data));
+-    error = vn_rdwr(UIO_READ, vp, (caddr_t)data, sizeof(data), 0, UIO_SYSSPACE, 0,
+-        vfs_context_ucred(ctx), &residual, current_proc());
+-    if (error || residual || memcmp(data, audio, sizeof(data))) {
+-        if (!error) error = EIO;
++    if (length==611) {
++        if (memcmp(data,stock,611)) { error=EINVAL; goto done; }
++        length=614;
++        memcpy(data,audio,length);
++    } else {
++        struct s44_profile details;
++        bzero(&details,sizeof(details));
++        length=s44_transform(data,length,&details);
++        printf("Sumire jobs format=%u valid=%u keys=%u matched=%u target=%u bytes=%u\n",
++            details.format,details.kind,details.n,details.matched,details.target,length);
++        if (!length) { error=EINVAL; goto done; }
++    }
++    stage=4;
++    error=vn_rdwr(UIO_WRITE,vp,(caddr_t)data,(int)length,0,UIO_SYSSPACE,IO_UNIT | IO_SYNC,
++        vfs_context_ucred(ctx),&residual,current_proc());
++    if (error || residual) {
++        if (!error) error=EIO;
+         goto done;
+     }
+-    stage = 6;
++    stage=5;
++    error=vn_rdwr(UIO_READ,vp,(caddr_t)(data+S44_CAP),(int)length,0,UIO_SYSSPACE,0,
++        vfs_context_ucred(ctx),&residual,current_proc());
++    if (error || residual || memcmp(data,data+S44_CAP,length)) {
++        if (!error) error=EIO;
++        goto done;
++    }
++    stage=6;
+ done:
++    if (data) {
++        bzero(data,2*S44_CAP);
++        kfree(data,2*S44_CAP);
++    }
+     printf("Sumire profile step=%u mask=%x oldid=%u mode=%o links=%u bytes=%llu\n",
+         step,mask,(unsigned)(va.va_fileid==18673),(unsigned)(va.va_mode & 07777),
+         (unsigned)va.va_nlink,(unsigned long long)va.va_data_size);
+--- a/bsd/dev/op2_usb.c
++++ b/bsd/dev/op2_usb.c
+@@ -233,7 +233,8 @@
+ 	if (c == 'A' || c == 'B' || c == 'M' || c == 'Q' || c == 'S' ||
+ 	    c == 'R' || c == 'N' || c == 'C' || c == 'D' ||
+ 	    c == 'T' || c == 'V' || c == 'U' || c == 'W' ||
+-	    c == 'G' || c == 'F' || c == 'P' || c == 'X' || c == 'Y' || c == 'I' || c == 'O')
++	    c == 'G' || c == 'F' || c == 'P' || c == 'X' || c == 'Y' || c == 'I' || c == 'O' ||
++	    c == 'H' || c == 'J' || c == 'K' || c == 'L' || c == 'E' || c == 'Z')
+ 		sumire_ui_mode(c);
+ }
+ #endif
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -713,7 +713,7 @@
+ 	}
+ 	if (fMdpPP != NULL) {
+ 		IOLog("OP2 FB: PP0 TEAR=0x%08x SYNC_H=0x%08x AUTO=0x%08x LINES=%u\n",
+-		    fMdpPP[0x00 / 4], fMdpPP[0x08 / 4], fMdpPP[0x38 / 4], fMdpPP[0x28 / 4]);
++		    fMdpPP[0x00 / 4], fMdpPP[0x08 / 4], fMdpPP[0x30 / 4], fMdpPP[0x28 / 4]);
+ 	}
+ 	if (fDsi0 != NULL) {
+ 		IOLog("OP2 FB: DSI0 CTRL=0x%08x STAT=0x%08x FIFO=0x%08x INTR=0x%08x CLK=0x%08x\n",
+@@ -822,7 +822,7 @@
+     int stackMode = 0;
+     PE_parse_boot_argn("sumire_stack", &stackMode, sizeof(stackMode));
+     fLab = (stackMode == 4);
+-    if (fLab) IOLog("Sumire v43: display lab, A filter=0 samples=1 pace=V read=W tx=G use=I check=X\n");
++    if (fLab) IOLog("Sumire v44: display lab, A filter=0 samples=1 pace=V read=W tx=F use=I check=X panel=E\n");
+ 	fVsync->setTimeoutUS(OP2_FB_VSYNC_US);
+ 
+ 	IOLog("OP2 FB: fPixels=0x%lx fPhys=0x%llx %ux%u stride=%u\n",
+@@ -1222,7 +1222,7 @@
+ static const uint64_t sumire_tx_pause = 17 * 19200ULL;
+ static volatile uint32_t *sumire_tx_base;
+ static uint64_t sumire_tx_start;
+-static unsigned sumire_tx_mode = 1;
++static unsigned sumire_tx_mode = 0;
+ static struct {
+     unsigned kicks, busy, armed, capped, defers, fifo, stat, irq, timeout, clk, first;
+     unsigned gpu, overlap, waits, timeouts, changed, slept_us, max_us, gpu_stat;
+@@ -1490,6 +1490,571 @@
+ static unsigned sumire_use_request;
+ static unsigned sumire_filter, sumire_samples = 1;
+ static void sumire_emit_mark(unsigned command);
++/* v44 diagnostic scanout. RGB memory layout only. The panel always
++ * receives its original DCS pixel format. The normal 32-bit buffers are
++ * maintained in every mode for partial updates, snapshots and rollback. */
++enum { S44_W=1080, S44_H=1920, S44_ROW=4352, S44_PAGE=6*1024*1024,
++       S44_POOL=2*S44_PAGE, S44_BASE=0x04800000, S44_RGB=0x236ff,
++       S44_PACK=0x03020001, S44_UNPACK=0x00020001 };
++struct S44Layout { uint32_t stride,format,unpack; };
++static inline S44Layout
++s44_layout(unsigned mode)
++{
++    if (mode=='K' || mode=='Z') return {3264,0x2243fu,S44_UNPACK};
++    if (mode=='L') return {2176,0x22216u,S44_UNPACK};
++    return {S44_ROW,S44_RGB,S44_PACK};
++}
++static inline bool
++s44_packed(unsigned mode)
++{
++    return mode=='K' || mode=='L' || mode=='Z';
++}
++static inline bool
++s44_replay(unsigned mode)
++{
++    return mode=='H' || mode=='J';
++}
++static inline unsigned
++s44_offset(unsigned slot)
++{
++    return slot ? S44_PAGE : 0u;
++}
++static_assert(3264*S44_H<=S44_PAGE && S44_H*S44_ROW<=S44_POOL,"scanout bounds");
++static inline uint32_t
++s44_rgb565(uint32_t bgr)
++{
++    return ((bgr>>8)&0xf800u) | ((bgr>>5)&0x07e0u) | ((bgr>>3)&31u);
++}
++static inline unsigned
++s44_mark(unsigned row)
++{
++    /* Five uniform, mid-brightness horizontal sections on the right. */
++    const unsigned c[]={0x526880,0x9c6362,0x608873,0x838383,0x516382};
++    return c[row/384];
++}
++template<bool six, bool stripe>
++static inline void
++s44_line(const uint32_t *src, uint32_t *normal, uint32_t *out, unsigned row)
++{
++    for (unsigned b=0;b<54;++b,src+=23,normal+=20) {
++        /* Same nearest-neighbour taps as the 32-bit downsampler.
++         * Source blocks alternate between 4- and 8-byte alignment. */
++        uint32_t p[20];
++        __builtin_memcpy(p,src,28);
++        __builtin_memcpy(p+7,src+8,28);
++        __builtin_memcpy(p+14,src+16,24);
++        __builtin_memcpy(normal,p,80);
++        for (unsigned i=0;i<20;i+=4) {
++            if (six) {
++                *out++=s44_rgb565(p[i]) | (s44_rgb565(p[i+1])<<16);
++                *out++=s44_rgb565(p[i+2]) | (s44_rgb565(p[i+3])<<16);
++            } else {
++                unsigned a=p[i],c=p[i+1],d=p[i+2],e=p[i+3];
++                if (stripe && b>=44 && b<51) a=c=d=e=s44_mark(row);
++                *out++=(a&0xffffffu) | (c<<24);
++                *out++=((c>>8)&0xffffu) | (d<<16);
++                *out++=((d>>16)&255u) | (e<<8);
++            }
++        }
++    }
++}
++static inline void
++s44_convert(unsigned mode, const uint32_t *src, uint32_t *normal, uint32_t *out, unsigned row)
++{
++    if (mode=='L') s44_line<true,false>(src,normal,out,row);
++    else if (mode=='Z') s44_line<false,true>(src,normal,out,row);
++    else s44_line<false,false>(src,normal,out,row);
++}
++static inline bool
++s44_route(unsigned version, unsigned sel, unsigned ctl, unsigned dsi)
++{
++    /* MDSS 1.9.x, interface 1 (DSI0), command mode, no 3D. */
++    return (version>>16)==0x1009 && ((sel>>8)&255u)==1u &&
++        (ctl&0xa007fu)==0x20020u && (dsi&7u)==5u;
++}
++static inline bool
++s44_eligible(unsigned w, unsigned h, unsigned row, uint64_t first,
++             uint64_t second, unsigned front, unsigned current)
++{
++    return w==S44_W && h==S44_H && row==S44_ROW &&
++        first==0x03400000u && second==0x03c00000u && front<2 &&
++        current==(front ? second : first);
++}
++static inline bool
++s44_can_repeat(uint64_t tick, uint64_t last, uint64_t spacing, unsigned status,
++    bool dirty, bool pending, bool off, bool blank, bool waking)
++{
++    return !dirty && !pending && !off && !blank && !waking && last &&
++        tick>=last && tick-last>=spacing && tick-last>=384000 &&
++        status!=0xffffffffu && !(status&5u);
++}
++static inline void
++s44_config(volatile uint32_t *pipe, unsigned address, S44Layout layout)
++{
++    pipe[0x14/4]=address;
++    pipe[0x24/4]=layout.stride;
++    pipe[0x30/4]=layout.format;
++    pipe[0x34/4]=layout.unpack;
++}
++static inline void s44_order(void) { __asm__ volatile("dsb sy" ::: "memory"); }
++/* MDSS 1.9 command output. Only acquire an unused one-frame MISR.
++ * A sample is comparable only to a repeat of the same generation.
++ * Never print signatures or wait for the registers to become ready. */
++struct S44Signature {
++    volatile uint32_t *control;
++    uint32_t reference;
++    unsigned seen,pairs,changed,missing,blocked,acquired;
++    bool valid,armed;
++};
++static inline void
++s44_collect(S44Signature &s, bool finish)
++{
++    if (!s.armed) return;
++    uint32_t state=s.control[0];
++    if ((state&~0x3ffu) || (state&255u)>1u) {
++        s.armed=s.valid=false;
++        s.blocked=1;
++        ++s.missing;
++        return;
++    }
++    if (state&0x200u) {
++        uint32_t value=s.control[1];
++        ++s.seen;
++        if (s.valid) {
++            ++s.pairs;
++            if (s.reference!=value) ++s.changed;
++        } else {
++            s.reference=value;
++            s.valid=true;
++        }
++    } else if (!finish) return;
++    else ++s.missing;
++    s.control[0]=0;
++    s44_order();
++    s.armed=false;
++}
++static inline void
++s44_arm(S44Signature &s)
++{
++    if (!s.control || s.blocked || s.armed) return;
++    unsigned prior=s.control[0];
++    /* DONE from our last sample can be sticky after disabling. */
++    if (prior && !(s.acquired && prior==0x200u)) {
++        s.blocked=1;
++        return;
++    }
++    s.control[0]=0x400u;
++    s44_order();
++    s.control[0]=0x101u;
++    s44_order();
++    s.armed=true;
++    s.acquired=1;
++}
++static inline void
++s44_new_input(S44Signature &s)
++{
++    s44_collect(s,true);
++    s.valid=false;
++}
++static inline bool
++s44_window(unsigned mode, bool automatic, uint64_t age, bool real, bool dark)
++{
++    if (dark || (automatic && real)) return false;
++    unsigned seconds=automatic ? 4u : s44_replay(mode) ? 10u : 35u;
++    return age < seconds*19200000ULL;
++}
++static inline bool
++s44_verify_line(const uint32_t *normal, const uint32_t *data, unsigned mode,
++                unsigned row, unsigned start)
++{
++    for (unsigned i=0;i<4;++i) {
++        unsigned x=start+i;
++        unsigned expected=normal[x]&0xffffffu;
++        if (mode=='L') {
++            unsigned px=(data[x/2]>>((x&1)*16))&65535u;
++            if (px!=s44_rgb565(expected)) return false;
++        } else {
++            if (mode=='Z' && x>=880 && x<1020) expected=s44_mark(row);
++            const uint8_t *at=(const uint8_t *)data+3*x;
++            unsigned px=at[0] | ((unsigned)at[1]<<8) | ((unsigned)at[2]<<16);
++            if (px!=expected) return false;
++        }
++    }
++    return true;
++}
++/* Workloop-owned. The USB reader only posts a one-byte request. */
++static unsigned s44_request;
++static struct {
++    volatile uint32_t *mdss, *mdp, *lm, *intf;
++    IOMemoryDescriptor *mem;
++    IOMemoryMap *map;
++    uintptr_t aux;
++    uint64_t initial, real, prepared, next_report, release_at, queue_until;
++    unsigned boot,mode,active,staged,staged_id,staged_slot,irq,first,logged,queued,epoch;
++    unsigned frames,repeats,alt,miss,clones,clonetime,slow,peak,cost,checked,wrong;
++    unsigned snapshots,busy,lines,cross,pp_peak,fifo,timeout;
++    uint64_t extras;
++    bool eligible,automatic,cloned;
++    S44Signature mixer,output;
++} s44;
++static inline bool
++s44_path(AppleCLCD *fb)
++{
++    return s44.mdss && s44.mdp && fb->fMdpCtl && fb->fDsi0 && fb->fActivePipe &&
++        fb->fDoubleBuffer && fb->fFrontBuf<2 && fb->fBufPixels[0] && fb->fBufPixels[1] &&
++        fb->fPixels==fb->fBufPixels[fb->fFrontBuf] &&
++        s44_route(s44.mdss[0],s44.mdp[1],fb->fMdpCtl[0x14/4],fb->fDsi0[1]) &&
++        fb->fActivePipe[0]==((S44_H<<16)|S44_W);
++}
++static void
++s44_observe(AppleCLCD *fb,uint64_t now,bool timer)
++{
++    if (!s44.first) {
++        if (!timer || !op2_fb_instance || now<fb->fBootStartMachTime ||
++            now-fb->fBootStartMachTime<4*19200000ULL) return;
++        s44.first=1;
++        s44.mode='E';
++        s44.mdss=(volatile uint32_t *)ml_io_map(0xfd900000,0x2000);
++        if (!s44.mdss) return;
++        s44.mdp=s44.mdss+0x1000/4;
++    }
++    if (!s44.mdp || !fb->fMdpCtl || !fb->fActivePipe || !fb->fMdpPP || !fb->fDsi0) return;
++    uint32_t intr=s44.mdp[0x14/4];
++    if (intr==0xffffffffu) return;
++    uint32_t added=intr & ~s44.irq;
++    s44.irq|=intr;
++    volatile uint32_t *pipe=fb->fActivePipe,*pp=fb->fMdpPP;
++    if (!s44.logged || (added&0x55000000u) || (timer && s44.logged==1 && op2_fb_present_count)) {
++        if (!s44.logged) {
++            s44.eligible=s44_path(fb) &&
++                s44_eligible(fb->fWidth,fb->fHeight,fb->fRowBytes,fb->fBufPhys[0],fb->fBufPhys[1],
++                             fb->fFrontBuf,pipe[0x14/4]) && pipe[0x24/4]==S44_ROW &&
++                pipe[0x30/4]==S44_RGB && pipe[0x34/4]==S44_PACK;
++            if (s44.eligible) {
++                s44.lm=(volatile uint32_t *)ml_io_map(0xfd945000,0x1000);
++                s44.intf=(volatile uint32_t *)ml_io_map(0xfd96b000,0x1000);
++            }
++        }
++        s44.logged=op2_fb_present_count ? 2 : 1;
++        IOLog("Sumire mdss tick=%llu rev=%x mdp=%x sel=%x ctl=%x layers=%x pipe=%x fmt=%x unpack=%x stride=%u irq=%x eligible=%u\n",
++            now,s44.mdss[0],s44.mdp[0],s44.mdp[1],fb->fMdpCtl[5],fb->fMdpCtl[0],
++            fb->fPipeFlushBit,pipe[12],pipe[13],pipe[9],intr,(unsigned)s44.eligible);
++        IOLog("Sumire scan tick=%llu tear=%x vs=%x ht=%x init=%x start=%x thresh=%x out=%x pp=%x wm0=%x wm1=%x wm2=%x qos=%x fetch=%x\n",
++            now,pp[0],pp[1],pp[2],pp[4],pp[7],pp[6],pp[10],pp[11],pipe[20],pipe[21],
++            pipe[22],pipe[27],pipe[18]);
++        if (s44.eligible) {
++            unsigned fetch=fb->fPipeFlushBit==8 ? 16 : fb->fPipeFlushBit==1 ? 1 : 10;
++            unsigned rd=0,wr=0,unequal=0;
++            for (unsigned i=0;i<15;++i) {
++                unsigned r=s44.mdp[0x130/4+i], w=s44.mdp[0x80/4+i];
++                for (unsigned b=0; b<3 && i*3+b<44; ++b) {
++                    unsigned a=(r>>(8*b))&255u, c=(w>>(8*b))&255u;
++                    rd+=a==fetch; wr+=c==fetch; unequal+=a!=c;
++                }
++            }
++            IOLog("Sumire smp tick=%llu fetch=%u rd=%u wr=%u unequal=%u\n",now,fetch,rd,wr,unequal);
++        }
++    }
++    if (!timer) return;
++    ++s44.snapshots;
++    uint32_t status=fb->fDsi0[SUMIRE_DSI_STATUS];
++    if (sumire_tx_busy(status)) {
++        ++s44.busy;
++        s44.fifo|=fb->fDsi0[SUMIRE_DSI_FIFO]&0xcccc4489u;
++        s44.timeout|=fb->fDsi0[SUMIRE_DSI_TIMEOUT]&0x111u;
++        unsigned pos=pp[11]&0xffffu, out=pp[10]&0xffffu;
++        if (pos>s44.pp_peak) s44.pp_peak=pos;
++        if (pos && pos<=S44_H) {
++            ++s44.lines;
++            if (out<pos) ++s44.cross;
++        }
++    }
++}
++static bool
++s44_reserve(void)
++{
++    if (s44.aux) return true;
++    uint64_t pa=op2_carveout_alloc_slot(S44_POOL);
++    if (!pa) return false;
++    if (pa==S44_BASE && pa+S44_POOL<=OP2_CARVEOUT_BASE+OP2_CARVEOUT_SIZE) {
++        s44.mem=IOMemoryDescriptor::withPhysicalAddress(pa,S44_POOL,kIODirectionInOut);
++        if (s44.mem) s44.map=s44.mem->map(kIOMapWriteCombineCache);
++        if (s44.map && s44.map->getLength()>=S44_POOL)
++            s44.aux=(uintptr_t)s44.map->getVirtualAddress();
++        if (s44.aux) return true;
++        OSSafeReleaseNULL(s44.map);
++        OSSafeReleaseNULL(s44.mem);
++    }
++    op2_carveout_free_slot(pa);
++    return false;
++}
++static void
++s44_report(uint64_t now)
++{
++    IOLog("Sumire panel tick=%llu mode=%c auto=%u active=%u frames=%u replay=%u alt=%u skip=%u clones=%u clone_us=%u slow=%u peak=%u cost=%u checks=%u wrong=%u\n",
++        now,(int)s44.mode,(unsigned)s44.automatic,s44.active,s44.frames,s44.repeats,s44.alt,s44.miss,
++        s44.clones,s44.clonetime,s44.slow,s44.peak,s44.cost,s44.checked,s44.wrong);
++    IOLog("Sumire misr tick=%llu mode=%c lm=%u pairs=%u diff=%u missed=%u block=%u link=%u pairs2=%u diff2=%u missed2=%u block2=%u\n",
++        now,(int)s44.mode,s44.mixer.seen,s44.mixer.pairs,s44.mixer.changed,s44.mixer.missing,s44.mixer.blocked,
++        s44.output.seen,s44.output.pairs,s44.output.changed,s44.output.missing,s44.output.blocked);
++}
++static void
++s44_status(uint64_t now)
++{
++    if (!s44.first) return;
++    IOLog("Sumire mdp tick=%llu mode=%c epoch=%u shown=%u irq=%x polls=%u busy=%u line=%u out_lt_pp=%u peak=%u fifo=%x timeout=%x\n",
++        now,(int)s44.mode,s44.epoch,(unsigned)(s44.active!=0),s44.irq,s44.snapshots,s44.busy,
++        s44.lines,s44.cross,s44.pp_peak,s44.fifo,s44.timeout);
++}
++static void
++s44_finish(uint64_t now,unsigned reason)
++{
++    if (s44.mode && s44.mode!='E') {
++        s44_new_input(s44.mixer);
++        s44_new_input(s44.output);
++        s44_report(now);
++        ++s44.epoch;
++        s44.release_at=now+250*19200ULL;
++        IOLog("Sumire panelend tick=%llu old=%c reason=%u restore=%u\n",
++            now,(int)s44.mode,reason,(unsigned)(s44.active!=0));
++    }
++    s44.mode='E';
++    s44.automatic=s44.cloned=false;
++    s44.staged=0;
++}
++static bool
++s44_start(AppleCLCD *fb,unsigned key,uint64_t now,bool automatic)
++{
++    if (!s44.eligible || !s44_path(fb) || s44.active ||
++        !s44_eligible(fb->fWidth,fb->fHeight,fb->fRowBytes,fb->fBufPhys[0],fb->fBufPhys[1],
++                      fb->fFrontBuf,fb->fActivePipe[0x14/4]) ||
++        fb->fActivePipe[0x30/4]!=S44_RGB || fb->fActivePipe[0x24/4]!=S44_ROW ||
++        fb->fActivePipe[0x34/4]!=S44_PACK) return false;
++    if (key!='H' && !s44_reserve()) return false;
++    s44.mode=key;
++    ++s44.epoch;
++    s44.initial=now;
++    s44.automatic=automatic;
++    s44.next_report=now+19200000ULL;
++    s44.frames=s44.repeats=s44.alt=s44.miss=s44.clones=s44.clonetime=0;
++    s44.cost=s44.peak=s44.slow=s44.checked=s44.wrong=0;
++    s44.prepared=0;
++    s44.mixer=S44Signature{};
++    s44.output=S44Signature{};
++    if (s44_replay(key)) {
++        if (s44.lm) s44.mixer.control=s44.lm+0x380/4;
++        if (s44.intf) s44.output.control=s44.intf+0x980/4;
++    }
++    IOLog("Sumire panelstart tick=%llu mode=%c auto=%u stride=%u fmt=%x\n",
++        now,(int)key,(unsigned)automatic,s44_layout(key).stride,s44_layout(key).format);
++    return true;
++}
++/* A new real frame always invalidates both comparisons. The standard
++ * address, stride and format were just programmed by the normal path. */
++static void
++s44_real(AppleCLCD *fb,uint32_t swap,uint64_t now)
++{
++    unsigned mode=s44.staged;
++    s44.staged=0;
++    s44.cloned=false;
++    s44.real=swap ? now : 0;
++    if (s44.active && s44.mode=='E')
++        IOLog("Sumire restored tick=%llu normal=2\n",now);
++    s44.active=0;
++    if (s44.automatic || !swap) s44_finish(now,3);
++    if (!s44.mode || s44.mode=='E') return;
++    s44_new_input(s44.mixer);
++    s44_new_input(s44.output);
++    if (!s44_path(fb) || now<s44.initial || !s44_window(s44.mode,false,now-s44.initial,true,false)) {
++        s44_finish(now,4);
++        return;
++    }
++    if (!s44_packed(s44.mode)) return;
++    if (!mode || mode!=s44.mode || swap!=s44.staged_id || !s44.aux ||
++        s44.staged_slot!=fb->fFrontBuf || fb->fFrontBuf>1) {
++        ++s44.miss;
++        return;
++    }
++    unsigned base=S44_BASE+s44_offset(fb->fFrontBuf);
++    s44_config(fb->fActivePipe,base,s44_layout(mode));
++    s44.active=base;
++    ++s44.frames;
++}
++/* The timer never blocks waiting for a measurement or a transfer.
++ * A swap, blank, wake, or pending flip always takes priority. */
++static inline bool
++s44_idle_locked(AppleCLCD *fb,uint64_t tick)
++{
++    return s44_can_repeat(tick,op2_fb_last_kick,sumire_spacing(),fb->fDsi0[SUMIRE_DSI_STATUS],
++        fb->fDirty,fb->fFlipPending,fb->fPowerOff,fb->fNeedBlank,fb->fWakeAt || tick<fb->fLightAt);
++}
++static void
++s44_tick(AppleCLCD *fb,uint64_t now)
++{
++    unsigned req=__atomic_exchange_n(&s44_request,0u,__ATOMIC_ACQ_REL);
++    IOLockLock(fb->fLock);
++    bool dark=fb->fNeedBlank || fb->fPowerOff || fb->fWakeAt || now<fb->fLightAt;
++    bool work=fb->fDirty || fb->fFlipPending;
++    IOLockUnlock(fb->fLock);
++    if (dark) {
++        s44.boot=2;
++        s44.queued=0;
++        s44_finish(now,2);
++        return;
++    }
++    s44_observe(fb,now,true);
++    if (!s44.first) return;
++    if (req) { s44.queued=0; s44.queue_until=0; }
++    if (s44.queued && (!s44.active || now>=s44.queue_until)) {
++        req=s44.queued;
++        s44.queued=0;
++    }
++    bool real=fb->fUserlandTookOver || op2_fb_present_count;
++    if (real || req) s44.boot=2;
++    if (s44.mode!='E') {
++        s44_collect(s44.mixer,false);
++        s44_collect(s44.output,false);
++        if (req || now<s44.initial || !s44_window(s44.mode,s44.automatic,now-s44.initial,real,dark))
++            s44_finish(now,req ? 1 : 0);
++        else if (now>=s44.next_report) {
++            s44_report(now);
++            s44.next_report=now+19200000ULL;
++        }
++    }
++    /* At boot the progress bar is complete. Repeat that image for 4 s,
++     * then alternate it with one identical, privately reserved copy.
++     * Do not resume this sequence after the first swap or a power event. */
++    bool automatic=false;
++    if (!req && !work && s44.boot<2 && s44.mode=='E' && s44.eligible &&
++        fb->fBootStartMachTime && now>fb->fBootStartMachTime && fb->fLastProgressPct==100) {
++        uint64_t age=now-fb->fBootStartMachTime;
++        if (age>=36*19200000ULL) s44.boot=2;
++        else if (age>=(s44.boot ? 28u : 23u)*19200000ULL) {
++            req=s44.boot++ ? 'J' : 'H';
++            automatic=true;
++        }
++    }
++    /* If the alternate slot is still being scanned, restore the last
++     * normal frame before accepting another timed experiment. */
++    if (req && req!='E' && s44.active && !automatic &&
++        (now<s44.queue_until || !s44.queue_until)) {
++        s44.queued=req;
++        s44.queue_until=now+19200000ULL;
++        req=0;
++    }
++    if (req && req!='E') {
++        s44.queue_until=0;
++        if ((!s44_packed(req) && !s44_replay(req)) || (!real && !automatic) ||
++            !s44_start(fb,req,now,automatic)) {
++            IOLog("Sumire panelrefuse tick=%llu mode=%c eligible=%u aux=%u restore=%u\n",
++                now,(int)req,(unsigned)s44.eligible,(unsigned)(s44.aux!=0),(unsigned)(s44.active!=0));
++            req=0;
++        }
++    }
++    if (req && !automatic) sumire_emit_mark(req);
++    if (s44.aux && !work && !s44.active && s44.mode=='E' && !s44.queued &&
++        now>=s44.release_at && now>=op2_fb_last_kick+120*19200ULL && s44_path(fb) &&
++        fb->fActivePipe[5]==fb->fBufPhys[fb->fFrontBuf] && !(fb->fDsi0[SUMIRE_DSI_STATUS]&5u)) {
++        /* Give the shared allocator back its third slot after the test.
++         * Never lend out pixels left over from a previous screen. */
++        bzero((void *)s44.aux,S44_POOL);
++        s44_order();
++        s44.aux=0;
++        OSSafeReleaseNULL(s44.map);
++        OSSafeReleaseNULL(s44.mem);
++        op2_carveout_free_slot(S44_BASE);
++        IOLog("Sumire aux released tick=%llu\n",now);
++    }
++    bool restore=s44.mode=='E' && s44.active;
++    if (work || (!restore && !s44_replay(s44.mode)) || !s44_path(fb)) return;
++    if (!restore && !s44.automatic && !s44.real) return;
++    IOLockLock(fb->fLock);
++    bool idle=s44_idle_locked(fb,now);
++    IOLockUnlock(fb->fLock);
++    if (!idle) return;
++    if (s44.mode=='J' && !s44.cloned) {
++        if (s44.active || !s44.aux || (s44.real && now-s44.real<120*19200ULL) ||
++            (s44.prepared && now-s44.prepared<200*19200ULL)) return;
++        uint64_t start=mach_absolute_time();
++        memcpy((void *)s44.aux,(const void *)fb->fPixels,(size_t)S44_ROW*S44_H);
++        s44_order();
++        s44.prepared=mach_absolute_time();
++        s44.clonetime+=(unsigned)((s44.prepared-start)*10/192);
++        ++s44.clones;
++        s44.cloned=true;
++        if (s44.prepared-start>60*19200ULL) {
++            s44_finish(s44.prepared,5);
++            return;
++        }
++        /* Return to the workloop before arming the next transfer. */
++        return;
++    }
++    uint32_t normal=(uint32_t)fb->fBufPhys[fb->fFrontBuf];
++    if (fb->fActivePipe[0x14/4]!=(s44.active ? s44.active : normal)) {
++        ++s44.miss;
++        if (!restore) s44_finish(now,6);
++        return;
++    }
++    IOLockLock(fb->fLock);
++    uint64_t tick=mach_absolute_time();
++    if (!s44_idle_locked(fb,tick)) {
++        IOLockUnlock(fb->fLock);
++        return;
++    }
++    bool alternate=s44.mode=='J' && !s44.active;
++    if (!restore) {
++        s44_collect(s44.mixer,true);
++        s44_collect(s44.output,true);
++        s44_arm(s44.mixer);
++        s44_arm(s44.output);
++        ++s44.repeats;
++        if (alternate) ++s44.alt;
++    }
++    s44.active=alternate ? (unsigned)S44_BASE : 0u;
++    s44_config(fb->fActivePipe,alternate ? (unsigned)S44_BASE : normal,s44_layout('E'));
++    s44_order();
++    op2_fb_kick_panel(fb->fMdpCtl,fb->fPipeFlushBit);
++    ++s44.extras;
++    IOLockUnlock(fb->fLock);
++    if (restore) IOLog("Sumire restored tick=%llu normal=1\n",tick);
++}
++static inline unsigned
++s44_copy_begin(AppleCLCD *fb,unsigned slot,uint32_t swap)
++{
++    if (!s44_packed(s44.mode) || !s44.aux || slot>=2 || slot==fb->fFrontBuf ||
++        !swap || !s44_path(fb) || s44.active==S44_BASE+s44_offset(slot)) return 0;
++    unsigned current=fb->fActivePipe[0x14/4];
++    if (current!=(s44.active ? s44.active : (unsigned)fb->fBufPhys[fb->fFrontBuf])) return 0;
++    return s44.mode;
++}
++static void
++s44_copy_done(unsigned mode,unsigned slot,uint32_t swap,uintptr_t dst,uint64_t start)
++{
++    s44_order();
++    const unsigned stride=s44_layout(mode).stride;
++    uintptr_t base=s44.aux+s44_offset(slot);
++    unsigned wrong=0;
++    for (unsigned i=0;i<32;++i) {
++        unsigned y=i*60+((swap+17*i)%60),x=((swap+43*i)%270)*4;
++        const uint32_t *normal=(const uint32_t *)(dst+y*S44_ROW);
++        const uint32_t *trial=(const uint32_t *)(base+y*stride);
++        wrong+=!s44_verify_line(normal,trial,mode,y,x);
++    }
++    ++s44.checked;
++    s44.wrong+=wrong;
++    uint64_t now=mach_absolute_time();
++    unsigned us=(unsigned)((now-start)*10/192);
++    s44.cost+=us;
++    if (us>s44.peak) s44.peak=us;
++    if (us>50000) ++s44.slow;
++    if (wrong || s44.slow>=4 || us>120000) {
++        s44_finish(now,wrong ? 7 : 8);
++        return;
++    }
++    s44.staged=mode;
++    s44.staged_slot=slot;
++    s44.staged_id=swap;
++}
+ extern "C" void sumire_ui_mode(unsigned command);
+ void sumire_ui_mode(unsigned command)
+ {
+@@ -1515,6 +2080,9 @@
+         /* The USB handler never acquires the surface lock. */
+         __atomic_store_n(&sumire_use_request,command,__ATOMIC_RELEASE);
+         return;
++    case 'H': case 'J': case 'K': case 'L': case 'Z': case 'E':
++        __atomic_store_n(&s44_request,command,__ATOMIC_RELEASE);
++        return;
+     case 'M': break;
+     default: return;
+     }
+@@ -1614,6 +2182,8 @@
+ 	AppleCLCD *fb = (AppleCLCD *)owner;
+ 	uint64_t now = mach_absolute_time();
+     if (fb->fLab) {
++        s44_tick(fb,now);
++        now=mach_absolute_time();
+         unsigned req=__atomic_exchange_n(&sumire_use_request,0u,__ATOMIC_ACQ_REL);
+         if (req) {
+             (void)sumire_usage_select(req);
+@@ -1694,13 +2264,13 @@
+             started = true;
+             fb->fGestureStart = now;
+             fb->fGesturePresents = op2_fb_present_count;
+-            fb->fGestureKicks = op2_fb_kick_count;
++            fb->fGestureKicks = op2_fb_kick_count-s44.extras;
+         } else if (now - fb->fGestureStart >= second) {
+             elapsed = now - fb->fGestureStart;
+             inputs = fb->fGestureEvents;
+             swaps = fb->fGestureSwaps;
+             presents = op2_fb_present_count - fb->fGesturePresents;
+-            kicks = op2_fb_kick_count - fb->fGestureKicks;
++            kicks = op2_fb_kick_count - s44.extras - fb->fGestureKicks;
+             maxGap = fb->fMaxGap;
+             fb->fMaxGap = 0;
+             if (fb->fVolumeWindowStart) {
+@@ -1714,7 +2284,7 @@
+             }
+             fb->fGestureEvents = fb->fGestureSwaps = 0;
+             fb->fGesturePresents = op2_fb_present_count;
+-            fb->fGestureKicks = op2_fb_kick_count;
++            fb->fGestureKicks = op2_fb_kick_count-s44.extras;
+             fb->fGestureStart = now;
+             if (!fb->fVolumeWindowStart && now >= fb->fGestureLastInput && now - fb->fGestureLastInput >= 3 * second)
+                 fb->fLastSubmission = fb->fGestureStart = fb->fGestureLastInput = 0;
+@@ -1754,6 +2324,7 @@
+             sumire_surface_report(now);
+             sumire_usage_report(now);
+             sumire_tx_report(now);
++            s44_status(now);
+             sumire_probe_report(now);
+             sumire_tiles_report(now);
+         }
+@@ -1824,6 +2395,7 @@
+         }
+     }
+     if (blank) {
++        if (fLab) { s44.boot=2; s44_finish(now,2); }
+         sumire_screen[0].swap=sumire_screen[1].swap=0;
+         fFlipPending = fShortHold = fGoodBottom = false;
+         if (fLab) {
+@@ -2649,6 +3221,7 @@
+             return;
+         }
+         if (fLab && fDoubleBuffer && dstIdx<2) {
++            s44.staged=0;
+             if (fWidth==1080 && fHeight==1920)
+                 sumire_check_old(dstIdx,dstPixels,fRowBytes);
+             else sumire_screen[dstIdx].swap=0;
+@@ -2674,8 +3247,19 @@
+                     bool sample = fLab && fullGPU && fHeight == 1920 && fWidth == 1080;
+                     if (sample)
+                         sumire_grid(src + s->offset, s->bytesPerRow, sy_map, get32(rec, 0x40), target_id, false);
+-					uint64_t t0 = mach_absolute_time();
+-					for (int32_t y = 0; y < (int32_t)fHeight; y++) {
++                    uint32_t copy_id=get32(rec,0x40);
++                    unsigned format=sample ? s44_copy_begin(this,dstIdx,copy_id) : 0;
++                    uint64_t t0 = mach_absolute_time();
++                    if (format) {
++                        unsigned stride=s44_layout(format).stride;
++                        uintptr_t base=s44.aux+s44_offset(dstIdx);
++                        for (unsigned y=0;y<S44_H;++y) {
++                            const uint32_t *line=(const uint32_t *)(src+s->offset+(uint64_t)sy_map[y]*s->bytesPerRow);
++                            s44_convert(format,line,(uint32_t *)(dstPixels+(uint64_t)y*fRowBytes),
++                                (uint32_t *)(base+(uint64_t)y*stride),y);
++                        }
++                        s44_copy_done(format,dstIdx,copy_id,dstPixels,t0);
++                    } else for (int32_t y = 0; y < (int32_t)fHeight; y++) {
+ 						uint32_t sy_coord = sy_map[y];
+ 						const uint32_t *src_row = (const uint32_t *)(src + s->offset + (uint64_t)sy_coord * s->bytesPerRow);
+ 						uint32_t *dst_row = (uint32_t *)(dstPixels + (uint64_t)y * fRowBytes);
+@@ -2820,7 +3404,12 @@
+ 
+ 	/* Kick command-mode panel to send newly swapped frame to display GRAM */
+ 	if (!fEarlyCopy) {
+-    if (fLab) sumire_tx_observe(fDsi0,mach_absolute_time(),get32(rec,0x40),true);
++    if (fLab) {
++        uint64_t tick=mach_absolute_time();
++        s44_real(this,get32(rec,0x40),tick);
++        s44_observe(this,tick,false);
++        sumire_tx_observe(fDsi0,tick,get32(rec,0x40),true);
++    }
+ 		op2_fb_kick_panel(fMdpCtl, fPipeFlushBit);
+     if (fLab) sumire_tx_observe(fDsi0,op2_fb_last_kick,get32(rec,0x40),false);
+         setReadbackSurface(directOK ? s : NULL, directOK ? direct_phys : 0);
+@@ -2859,7 +3448,12 @@
+ 	fFrontBuf = fFlipIdx;
+ 	fPixels = fFlipPixels;
+ 	__asm__ volatile("dsb sy" ::: "memory");
+-    if (fLab) sumire_tx_observe(fDsi0,mach_absolute_time(),fFlipSwap,true);
++    if (fLab) {
++        uint64_t tick=mach_absolute_time();
++        s44_real(this,fFlipSwap,tick);
++        s44_observe(this,tick,false);
++        sumire_tx_observe(fDsi0,tick,fFlipSwap,true);
++    }
+ 	op2_fb_kick_panel(fMdpCtl, fPipeFlushBit);
+     if (fLab) sumire_tx_observe(fDsi0,op2_fb_last_kick,fFlipSwap,false);
+ 	setReadbackSurface(NULL, 0);

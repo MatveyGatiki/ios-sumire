@@ -1,0 +1,71 @@
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -656,6 +656,7 @@
+ struct s44_profile {
+     uint16_t pos[S44_KEYS], len[S44_KEYS];
+     unsigned format, n, mask, target, kind, replacement, edit, matched;
++    unsigned assets, assets_edit;
+ };
+ static bool
+ s44_key(const uint8_t *buf, unsigned pos, unsigned len, bool value, struct s44_profile *d)
+@@ -676,6 +677,10 @@
+     }
+     for (unsigned i=0;i<d->n;++i)
+         if (d->len[i]==len && !memcmp(buf+d->pos[i],buf+pos,len)) return false;
++    /* Report the stock Photos job only. The live XML contains two more
++     * entries than the build fixture. Other extra services are untouched. */
++    if (len==sizeof("com.apple.assetsd")-1 && !memcmp(buf+pos,"com.apple.assetsd",len))
++        d->assets=value ? 1u : 2u;
+     d->pos[d->n]=(uint16_t)pos;
+     d->len[d->n++]=(uint16_t)len;
+     for (unsigned i=0;i<sizeof(names)/sizeof(names[0]);++i) {
+@@ -726,7 +731,9 @@
+         bool active=s44_take(p,n,&i,"<true/>");
+         if (!active && !s44_take(p,n,&i,"<false/>")) return false;
+         unsigned target=d->target;
++        unsigned assets=d->assets;
+         if (!s44_key(p,k,len,active,d)) return false;
++        if (!assets && d->assets) d->assets_edit=v;
+         if (!target && d->target) d->edit=v;
+     }
+     s44_space(p,n,&i);
+@@ -820,12 +827,26 @@
+         }
+         p[d->edit]=(uint8_t)d->replacement;
+     } else {
+-        memmove(p+d->edit+8,p+d->edit+7,n-d->edit-7);
+-        memcpy(p+d->edit,"<false/>",8);
+-        ++n;
++        /* Restore the normal launch-on-demand policy of assetsd only when
++         * explicitly disabled on this validated RAM volume. Edit the
++         * higher offset first so the lower offset cannot move. */
++        unsigned at[2]={d->edit,d->assets_edit};
++        unsigned edits=d->assets==1 ? 2 : 1;
++        if (edits==2 && at[0]<at[1]) {
++            unsigned tmp=at[0]; at[0]=at[1]; at[1]=tmp;
++        }
++        if (n+edits>S44_CAP) return 0;
++        for (unsigned j=0;j<edits;j++) {
++            unsigned v=at[j];
++            if (!v || v>n-7 || memcmp(p+v,"<true/>",7)) return 0;
++            memmove(p+v+8,p+v+7,n-v-7);
++            memcpy(p+v,"<false/>",8);
++            ++n;
++        }
+     }
+     struct s44_profile check;
+     if (!s44_parse(p,n,&check) || check.target!=2 || d->n!=check.n) return 0;
++    if (check.assets != (d->format==1 && d->assets==1 ? 2u : d->assets)) return 0;
+     return n;
+ }
+ static void
+@@ -886,6 +907,9 @@
+         struct s44_profile details;
+         bzero(&details,sizeof(details));
+         length=s44_transform(data,length,&details);
++        if (length)
++            printf("Sumire photojob state=%u request=%u\n",details.assets,
++                (unsigned)(details.format==1 && details.assets==1));
+         printf("Sumire jobs format=%u valid=%u keys=%u matched=%u target=%u bytes=%u\n",
+             details.format,details.kind,details.n,details.matched,details.target,length);
+         if (!length) { error=EINVAL; goto done; }

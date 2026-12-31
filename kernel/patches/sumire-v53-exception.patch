@@ -1,0 +1,54 @@
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -641,7 +641,7 @@
+ }
+ 
+ static void
+-s50_prefthrow(vm_map_t map, uint32_t slide, uint64_t tick)
++s50_prefthrow(vm_map_t map, uint32_t slide, uint64_t tick, int spring)
+ {
+     static const unsigned char id16H81[16]={
+         0x52,0x39,0x54,0x38,0xe2,0xc6,0x36,0x04,
+@@ -664,20 +664,21 @@
+     if (n>16) n=16;
+     char line[252];
+     int k=snprintf(line,sizeof(line),
+-        "Sumire prefthrow tick=%llu slide=%x code=%u n=%u bt:",tick,slide,code,n);
++        spring ? "Sumire sbthrow tick=%llu slide=%x code=%u n=%u bt:" :
++                 "Sumire prefthrow tick=%llu slide=%x code=%u n=%u bt:",tick,slide,code,n);
+     for (unsigned i=0;i<n && k>0 && (unsigned)k+18<sizeof(line);i++)
+         k+=snprintf(line+k,sizeof(line)-k," %llx",pcs[i]);
+     printf("%s\n",line);
+ }
+ 
+-/* SIGABRT from Preferences. The current thread is not necessarily t0.
++/* SIGABRT from Preferences or SpringBoard. The current thread is not necessarily t0.
+  * Bound the walk and emit only return addresses, never exception text. */
+-void sumire_preferences_abort(void);
++void sumire_ui_abort(int spring);
+ void
+-sumire_preferences_abort(void)
+-{
+-    static unsigned reports;
+-    if (__atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)>=4) return;
++sumire_ui_abort(int spring)
++{
++    static unsigned reports[2];
++    if (__atomic_fetch_add(&reports[!!spring],1u,__ATOMIC_RELAXED)>=4) return;
+     thread_t th=current_thread();
+     arm_saved_state_t *state=find_user_regs(th);
+     if (!state || !is_saved_state64(state)) return;
+@@ -689,10 +690,11 @@
+     if (region) vm_shared_region_deallocate(region);
+     vm_map_t map=get_task_map(task);
+     uint64_t tick=mach_absolute_time();
+-    s50_prefthrow(map,slide,tick);
++    s50_prefthrow(map,slide,tick,spring);
+     char line[252];
+     int n=snprintf(line,sizeof(line),
+-        "Sumire prefabort tick=%llu slide=%x pc=%llx lr=%llx bt:",
++        spring ? "Sumire sbabort tick=%llu slide=%x pc=%llx lr=%llx bt:" :
++                 "Sumire prefabort tick=%llu slide=%x pc=%llx lr=%llx bt:",
+         tick,slide,pc,lr);
+     uint64_t start=mach_absolute_time();
+     for (unsigned i=0;i<32 && fp && !(fp&7) && fp>=sp && fp-sp<=1048576ULL;i++) {

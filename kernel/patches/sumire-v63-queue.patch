@@ -1,0 +1,11 @@
+--- a/bsd/kern/kdebug.c
++++ b/bsd/kern/kdebug.c
+@@ -1781,7 +1781,7 @@
+ 	int err;
+ #if defined(ARM64_BOARD_SUMIRE)
+     if (__improbable(uap->code==0x2104b45cu && uap->arg1==0x534d3538u &&
+-                     uap->arg2>=1 && uap->arg2<=33 && uap->arg3<=0xffffffffULL &&
++                     uap->arg2>=1 && uap->arg2<=36 && uap->arg3<=0xffffffffULL &&
+                      (uap->arg4<=480000 || ((uap->arg2==11 || uap->arg2==12) &&
+                                               uap->arg4==0xffffffffULL)) &&
+                      p && !strcmp(p->p_comm,"sumiretone") && sumire_audio_lab_enabled())) {

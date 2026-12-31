@@ -1,0 +1,20 @@
+--- a/userland/op2audio/OP2NullAudio.c
++++ b/userland/op2audio/OP2NullAudio.c
+@@ -44,7 +44,7 @@
+ #include <sys/sysctl.h>
+ #include <notify.h>
+ #include <dispatch/dispatch.h>
+-#define S48_NAME "org.oneios.sumire.nullvolume.v48"
++#define S48_NAME "org.oneios.sumire.nullvolume.v49"
+ static int
+ s48_read(uint64_t pair[2])
+ {
+@@ -268,7 +268,7 @@
+ {
+     uint64_t start=click>>1;
+     if (!click || click!=requested || now<start ||
+-        now-start<300*19200ULL || now-start>1200*19200ULL) return 1001;
++        now-start<55*19200ULL || now-start>650*19200ULL) return 1001;
+     pthread_mutex_lock(&gLock);
+     if (click<=s48_last || !gHost || gIORunning || s48_native) {
+         pthread_mutex_unlock(&gLock);

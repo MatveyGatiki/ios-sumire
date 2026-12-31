@@ -1,0 +1,144 @@
+--- a/userland/op2audio/OP2NullAudio.c
++++ b/userland/op2audio/OP2NullAudio.c
+@@ -40,6 +40,18 @@
+ #define kVolume 4u
+ #define OP2_MIN_DB (-96.0f)
+ static Float32 gLevel = 0.5f;
++static Boolean s48_native;
++#include <sys/sysctl.h>
++#include <notify.h>
++#include <dispatch/dispatch.h>
++#define S48_NAME "org.oneios.sumire.nullvolume.v48"
++static int
++s48_read(uint64_t pair[2])
++{
++    size_t n=2*sizeof(uint64_t);
++    return !sysctlbyname("kern.sumire_click",pair,&n,NULL,0) && n==2*sizeof(uint64_t);
++}
++
+ 
+ /* Private numeric signpost for a development build of this board. No UI
+  * strings, pointers, process IDs, or sample data are sent. No calls in IO. */
+@@ -226,22 +238,9 @@
+     return 0;
+ }
+ 
+-static OSStatus
+-volumeWrite(const AudioObjectPropertyAddress *a, UInt32 len, const void *in)
+-{
+-    if (!volumeSize(a)) return kAudioHardwareUnknownPropertyError;
+-    if (!volumeWritable(a->mSelector)) return kAudioHardwareUnsupportedOperationError;
+-    if (len != sizeof(Float32) || !in) return kAudioHardwareBadPropertySizeError;
+-    Float32 level;
+-    memcpy(&level, in, sizeof(level));
+-    if (!isfinite(level)) return kAudioHardwareIllegalOperationError;
+-    level = a->mSelector == kAudioLevelControlPropertyScalarValue ?
+-        clampVolume(level) : scalarLevel(level);
+-    pthread_mutex_lock(&gLock);
+-    Boolean changed = level != gLevel;
+-    gLevel = level;
+-    AudioServerPlugInHostRef host = gHost;
+-    pthread_mutex_unlock(&gLock);
++static void
++volumeNotify(Boolean changed, Float32 level, AudioServerPlugInHostRef host)
++{
+     volumeMark(changed ? 5 : 6, (unsigned)(level * 1000.0f + 0.5f));
+     if (changed && host && host->PropertiesChanged) {
+         const AudioObjectPropertyAddress which[] = {
+@@ -258,6 +257,86 @@
+             if (host->PropertiesChanged(host, kDevice, 2, legacy)) volumeMark(7, 2);
+         }
+     }
++}
++
++/* Only this driver's in-memory scalar is changed. A notification carries
++ * the time of a completed hardware click. No client can supply a level.
++ * Native property writes always win, including inside a host callback. */
++static uint64_t s48_last;
++static unsigned
++s48_step(uint64_t requested, uint64_t click, uint64_t now)
++{
++    uint64_t start=click>>1;
++    if (!click || click!=requested || now<start ||
++        now-start<300*19200ULL || now-start>1200*19200ULL) return 1001;
++    pthread_mutex_lock(&gLock);
++    if (click<=s48_last || !gHost || gIORunning || s48_native) {
++        pthread_mutex_unlock(&gLock);
++        return 1001;
++    }
++    s48_last=click;
++    Float32 before=gLevel;
++    Float32 wanted=clampVolume(before+((click&1) ? 0.0625f : -0.0625f));
++    gLevel=wanted;
++    AudioServerPlugInHostRef host=gHost;
++    pthread_mutex_unlock(&gLock);
++    volumeNotify(before!=wanted,wanted,host);
++    const AudioObjectPropertyAddress master={kAudioLevelControlPropertyScalarValue,
++        kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMaster};
++    UInt32 bytes=0;
++    Float32 actual=-1;
++    if (volumeRead(&master,sizeof(actual),&bytes,&actual) ||
++        bytes!=sizeof(actual) || actual!=wanted) return 1001;
++    pthread_mutex_lock(&gLock);
++    Boolean valid=s48_last==click && !s48_native && gHost==host && !gIORunning && gLevel==actual;
++    pthread_mutex_unlock(&gLock);
++    return valid ? (unsigned)(actual*1000.0f+0.5f) : 1001;
++}
++#if defined(__arm64__) && !defined(SUMIRE_HOST_TEST)
++static void
++s48_listen(void)
++{
++    static dispatch_once_t once;
++    dispatch_once(&once,^{
++        uint64_t initial[2];
++        if (!__kdebug_trace64 || !s48_read(initial)) {
++            volumeMark(18,0);
++            return;
++        }
++        static int token;
++        uint64_t entered=mach_absolute_time();
++        uint32_t err=notify_register_dispatch(S48_NAME,&token,
++            dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT,0),^(int t){
++            uint64_t key=0, pair[2];
++            if (notify_get_state(t,&key) || (key>>1)<=entered || !s48_read(pair) ||
++                pair[0]!=key || pair[1]!=1001) return;
++            unsigned value=s48_step(key,pair[0],mach_absolute_time());
++            if (value>1000) { volumeMark(19,1); return; }
++            (void)__kdebug_trace64(0x2104b454u,0x534d3435u,20,value,key);
++        });
++        volumeMark(18,err ? 2 : 1);
++    });
++}
++#endif
++
++static OSStatus
++volumeWrite(const AudioObjectPropertyAddress *a, UInt32 len, const void *in)
++{
++    if (!volumeSize(a)) return kAudioHardwareUnknownPropertyError;
++    if (!volumeWritable(a->mSelector)) return kAudioHardwareUnsupportedOperationError;
++    if (len != sizeof(Float32) || !in) return kAudioHardwareBadPropertySizeError;
++    Float32 level;
++    memcpy(&level, in, sizeof(level));
++    if (!isfinite(level)) return kAudioHardwareIllegalOperationError;
++    level = a->mSelector == kAudioLevelControlPropertyScalarValue ?
++        clampVolume(level) : scalarLevel(level);
++    pthread_mutex_lock(&gLock);
++    s48_native=true;
++    Boolean changed = level != gLevel;
++    gLevel = level;
++    AudioServerPlugInHostRef host = gHost;
++    pthread_mutex_unlock(&gLock);
++    volumeNotify(changed,level,host);
+     return 0;
+ }
+ 
+@@ -317,6 +396,9 @@
+ 	gHost = host;
+ 	pthread_mutex_unlock(&gLock);
+ 	volumeMark(2, host != NULL);
++#if defined(__arm64__) && !defined(SUMIRE_HOST_TEST)
++    if (host) s48_listen();
++#endif
+ 	mach_timebase_info_data_t tb;
+ 	mach_timebase_info(&tb);
+ 	Float64 hostHz = 1e9 * (Float64)tb.denom / (Float64)tb.numer;

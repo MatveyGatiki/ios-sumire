@@ -1,0 +1,125 @@
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -4141,6 +4141,7 @@
+ #if defined(ARM64_BOARD_SUMIRE)
+ /* Временный профиль. Только вид процесса, категория файла и результат.
+  * Не выводим пути, имена медиаданных или идентификаторы контейнеров. */
++enum { S69_ACTORS=35, S69_ITEMS=27 };
+ static unsigned
+ s67_open_category(char *path)
+ {
+@@ -4157,6 +4158,28 @@
+     };
+     for (unsigned i=0;i<sizeof(files)/sizeof(files[0]);++i)
+         if (!strcmp(path,files[i])) return i+1;
++    static const char *const db[]={
++        "/var/mobile/Library/AddressBook/AddressBook.sqlitedb",
++        "/var/mobile/Library/AddressBook/AddressBook.sqlitedb-wal",
++        "/var/mobile/Library/AddressBook/AddressBook.sqlitedb-shm",
++        "/var/mobile/Library/AddressBook/AddressBookImages.sqlitedb",
++        "/var/mobile/Library/Calendar/Calendar.sqlitedb",
++        "/var/mobile/Library/Accounts/Accounts3.sqlite",
++        "/var/mobile/Library/TCC/TCC.db-wal",
++        "/var/mobile/Library/TCC/TCC.db-shm",
++        "/var/mobile/Media/PhotoData/Photos.sqlite-wal",
++        "/var/mobile/Media/PhotoData/Photos.sqlite-shm",
++        "/var/mobile/Library/AddressBook",
++        "/var/mobile/Library/Photos",
++        "/var/mobile/Library/Contacts",
++        "/var/mobile/Media/PhotoData",
++        "/var/mobile/Library/AddressBook/AddressBook.sqlitedb-journal",
++    };
++    _Static_assert(sizeof(db)/sizeof(db[0])+12==S69_ITEMS,"database categories");
++    if (!strncmp(path,"/var/mobile/",12)) {
++        for (unsigned i=0;i<sizeof(db)/sizeof(db[0]);++i)
++            if (!strcmp(path,db[i])) return i+13;
++    }
+     if (strnstr(path,"/Library/Caches/com.apple.LaunchServices-",strlen(path))) {
+         size_t n=strlen(path);
+         if (n>=8 && !strcmp(path+n-8,".csstore")) return 9;
+@@ -4172,10 +4195,14 @@
+ {
+     static const char *const names[]={"lsd","installd","Calculator","Contacts","Stocks",
+         "MobileSlideShow","assetsd","tccd","medialibraryd","itunescloudd",
+-        "MobileCal","Reminders","VoiceMemos","FaceTime","Tips","MobileStore","AppleTV","Fitness"};
++        "MobileCal","Reminders","VoiceMemos","FaceTime","Tips","MobileStore","AppleTV","Fitness",
++        "dataaccessd","contactsd","accountsd","Home","Compass","Camera",
++        "MobileMail","MobileNotes","Music","Maps","Weather","FindMyFriends",
++        "Books","Files","Podcasts","Bridge","News"};
++    _Static_assert(sizeof(names)/sizeof(names[0])==S69_ACTORS,"process categories");
+     for (unsigned i=0;i<sizeof(names)/sizeof(names[0]);++i)
+         if (*name==*names[i] && !strcmp(name,names[i])) return i;
+-    return 18;
++    return S69_ACTORS;
+ }
+ 
+ #endif
+@@ -4215,8 +4242,8 @@
+ #if defined(ARM64_BOARD_SUMIRE)
+ 	extern bool sumire_audio_lab_enabled(void);
+ 	unsigned s67_actor=s67_open_process(p->p_comm), s67_kind=0;
+-	if (s67_actor<18 && UIO_SEG_IS_USER_SPACE(ndp->ni_segflg) && sumire_audio_lab_enabled()) {
+-		static unsigned alive[18], inspected[18];
++	if (s67_actor<S69_ACTORS && UIO_SEG_IS_USER_SPACE(ndp->ni_segflg) && sumire_audio_lab_enabled()) {
++		static unsigned alive[S69_ACTORS], inspected[S69_ACTORS];
+ 		if (!__atomic_exchange_n(&alive[s67_actor],1u,__ATOMIC_RELAXED))
+ 			printf("Sumire stock active=%u\n",s67_actor);
+ 		if (__atomic_load_n(&inspected[s67_actor],__ATOMIC_RELAXED)<8192 &&
+@@ -4230,8 +4257,8 @@
+ #endif
+ 	error = vn_open_auth(ndp, &flags, vap);
+ #if defined(ARM64_BOARD_SUMIRE)
+-	if (s67_kind && s67_kind<=12 && s67_actor<18) {
+-		static unsigned seen[18][12][2][2];
++	if (s67_kind && s67_kind<=S69_ITEMS && s67_actor<S69_ACTORS) {
++		static unsigned seen[S69_ACTORS][S69_ITEMS][2][2];
+ 		unsigned wr=!!(oflags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC));
+ 		if (__atomic_fetch_add(&seen[s67_actor][s67_kind-1][wr][!!error],1u,__ATOMIC_RELAXED)<3)
+ 			printf("Sumire stock file actor=%u item=%u write=%u err=%d\n",
+@@ -4577,11 +4604,16 @@
+         "/var/mobile/Media/PhotoData", "/var/mobile/Media/PhotoData/MISC",
+         "/var/mobile/Media/PhotoData/Photos.sqlite",
+         "/var/mobile/Library/Caches/com.apple.assetsd",
+-        "/var/mobile/Library/TCC/TCC.db"
++        "/var/mobile/Library/TCC/TCC.db",
++        "/var/mobile/Library/AddressBook",
++        "/var/mobile/Library/AddressBook/AddressBook.sqlitedb",
++        "/var/mobile/Library/AddressBook/AddressBookImages.sqlitedb",
++        "/var/mobile/Library/Contacts", "/var/mobile/Library/Accounts/Accounts3.sqlite",
++        "/var/mobile/Library/Photos", "/var/mobile/Library/Calendar/Calendar.sqlitedb"
+     };
+     for (unsigned i=0; i<sizeof(names)/sizeof(names[0]); ++i)
+         if (!strcmp(name,names[i])) return i;
+-    return 7;
++    return 14;
+ }
+ 
+ static void
+@@ -4592,10 +4624,15 @@
+     if (!p) return;
+     unsigned app=!strcmp(p->p_comm,"MobileSlideShow") ? 0 :
+                  !strcmp(p->p_comm,"assetsd") ? 1 :
+-                 !strcmp(p->p_comm,"tccd") ? 2 : 3;
++                 !strcmp(p->p_comm,"tccd") ? 2 :
++                 !strcmp(p->p_comm,"Contacts") ? 3 :
++                 !strcmp(p->p_comm,"contactsd") ? 4 :
++                 !strcmp(p->p_comm,"dataaccessd") ? 5 :
++                 !strcmp(p->p_comm,"accountsd") ? 6 :
++                 !strcmp(p->p_comm,"Reminders") ? 7 : 8;
+     extern bool sumire_audio_lab_enabled(void);
+-    if (app>=3 || !sumire_audio_lab_enabled()) return;
+-    static unsigned attempts[3], seen[3][7][4][2];
++    if (app>=8 || !sumire_audio_lab_enabled()) return;
++    static unsigned attempts[8], seen[8][14][4][2];
+     if (__atomic_load_n(&attempts[app],__ATOMIC_RELAXED)>=4096 ||
+         __atomic_fetch_add(&attempts[app],1u,__ATOMIC_RELAXED)>=4096) return;
+     char buf[80];
+@@ -4603,7 +4640,7 @@
+     if (copyinstr(path,buf,sizeof(buf),&n) || n<2 || n>sizeof(buf)) return;
+     if (buf[n-2]=='/') buf[n-2]=0;
+     unsigned item=s58_media_root(buf);
+-    if (item>=7 || __atomic_exchange_n(&seen[app][item][op][status!=0],1u,__ATOMIC_RELAXED)) return;
++    if (item>=14 || __atomic_exchange_n(&seen[app][item][op][status!=0],1u,__ATOMIC_RELAXED)) return;
+     printf("Sumire photofs app=%u item=%u op=%u err=%d\n",app,item,op,status);
+ }
+ #endif

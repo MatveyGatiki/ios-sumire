@@ -1,0 +1,215 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -57,7 +57,6 @@
+ 
+ static void kernelLog(const char *line);
+ 
+-#include <execinfo.h>   /* V17: userspace backtrace of a slow commit+wait */
+ 
+ /*
+  * G5a trace: every line goes to the kernel log (OP2GPU kOP2Log -> ramoops; NSLog never reaches it), as
+@@ -214,7 +213,7 @@
+ 	gMtl = d;
+ 	op2_trace("G GPU rendering through op2mtl (%.60s)", M.device_name(d));
+     char version[112];
+-    snprintf(version, sizeof version, "V39 plugin=28 %.24s capture=off pso=64", getprogname());
++    snprintf(version, sizeof version, "V40 plugin=29 %.24s capture=off pso=64", getprogname());
+     kernelLog(version);
+ 	/* where the code is in this process, so a crash's pc can be found in the unstripped builds (atos -l) */
+ 	Dl_info a, b;
+@@ -970,7 +969,8 @@
+ 	}
+ }
+ 
+-static unsigned gSumirePromoted;
++static unsigned gSumirePromoted, gSumireTransient, gSumireMRT;
++static unsigned gSumireMissing43, gSumireMissingOther, gSumireBeginFail, gSumireLockFail;
+ static BOOL sumireBackboard(void)
+ {
+     const char *name = getprogname();
+@@ -1414,11 +1414,12 @@
+ 	/* G5b: 2D textures on the GPU; anything else keeps the CPU copy */
+ 	op2mtl_device *dev = mtl();
+ 	if (dev && t->textureType == 2 /* MTLTextureType2D */) {
+-        /* v27 cannot render BGR5A1. A private, single-level color target has
++        /* The installed v27 backend cannot render BGR5A1. A transient or private target has
+          * no user byte layout. Match the pipeline's BGRA8 backend format.
+          * No IOSurface, no bytes-no-copy source, no pixel format views. */
+         BOOL widen = internal && t->pixelFormat == MTLPixelFormatBGR5A1Unorm &&
+-            t->storageMode == MTLStorageModePrivate && t->levels == 1 &&
++            (t->storageMode == MTLStorageModePrivate || t->storageMode == MTLStorageModeMemoryless) &&
++            t->levels == 1 &&
+             (t->usage & MTLTextureUsageRenderTarget) &&
+             !(t->usage & ~(MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget)) &&
+             sumireBackboard();
+@@ -1428,7 +1429,9 @@
+         if (t->pixelFormat == 43) {
+             t->private43 = widen && t->gpu;
+             if (t->private43) __atomic_add_fetch(&gSumirePromoted, 1, __ATOMIC_RELAXED);
+-            op2_trace("V39 fmt43 %lux%lu storage=%lu use=%lx backend=%u ok=%d", (unsigned long)t->width,
++            if (t->private43 && t->storageMode == MTLStorageModeMemoryless)
++                __atomic_add_fetch(&gSumireTransient, 1, __ATOMIC_RELAXED);
++            op2_trace("V40 fmt43 %lux%lu storage=%lu use=%lx backend=%u ok=%d", (unsigned long)t->width,
+                 (unsigned long)t->height, (unsigned long)t->storageMode, (unsigned long)t->usage,
+                 format, t->gpu != NULL);
+         }
+@@ -1985,16 +1988,6 @@
+ 	return YES;
+ }
+ 
+-/* the constants as "i=value" pairs, the ones CA's uber shaders are specialised by */
+-static void
+-constantsText(const struct op2mtl_function *fn, char *out, size_t cap)
+-{
+-	size_t k = 0;
+-	out[0] = 0;
+-	for (unsigned i = 0; i < fn->num_constants && k + 1 < cap; i++)
+-		k += (size_t)snprintf(out + k, cap - k, "%s%u=%llx", i ? "," : "", fn->constants[i].index,
+-		                      (unsigned long long)fn->constants[i].bits);
+-}
+ 
+ /* Immutable Metal PSOs. Compare only data the backend consumes, never
+  * struct padding. The value retains its libraries, so a freed library's
+@@ -2061,6 +2054,12 @@
+         __atomic_load_n(&gSumirePromoted, __ATOMIC_RELAXED),
+         __atomic_load_n(&gSumireDropped, __ATOMIC_RELAXED));
+     kernelLog(line);
++#define COUNT(x) __atomic_load_n(&gSumire##x, __ATOMIC_RELAXED)
++    snprintf(line, sizeof line, "V40 mrt %.16s tmp=%u ok=%u no43=%u other=%u begin=%u lock=%u",
++        getprogname(), COUNT(Transient), COUNT(MRT), COUNT(Missing43),
++        COUNT(MissingOther), COUNT(BeginFail), COUNT(LockFail));
++#undef COUNT
++    kernelLog(line);
+ }
+ 
+ OP2_RETURNS_RETAINED static id
+@@ -2103,23 +2102,18 @@
+ 		return pipeline;
+ 	}
+ 	MTLVertexDescriptor *vd = pd.vertexDescriptor;
+-	char attrs[100] = "";
+-	size_t ak = 0;
+ 	for (unsigned i = 0; vd && i < OP2MTL_MAX_ATTRIBS; i++) {
+ 		MTLVertexAttributeDescriptor *a = vd.attributes[i];
+ 		d->attributes[i] = (struct op2mtl_vertex_attribute){ (uint32_t)a.format, (uint32_t)a.offset,
+ 		                                                     (uint32_t)a.bufferIndex };
+-		if (a.format && ak + 1 < sizeof attrs)
+-			ak += (size_t)snprintf(attrs + ak, sizeof attrs - ak, " %u:%lu@%lu/%lu", i, (unsigned long)a.format,
+-			                       (unsigned long)a.offset, (unsigned long)a.bufferIndex);
++
+ 	}
+ 	for (unsigned i = 0; vd && i < OP2MTL_MAX_BUFFERS; i++) {
+ 		MTLVertexBufferLayoutDescriptor *l = vd.layouts[i];
+ 		d->layouts[i] = (struct op2mtl_vertex_layout){ (uint32_t)l.stride, (uint32_t)l.stepFunction,
+ 		                                               (uint32_t)l.stepRate };
+ 	}
+-	if (vd && ak + 1 < sizeof attrs)   /* the stride of buffer 0, where CA's vertices are */
+-		ak += (size_t)snprintf(attrs + ak, sizeof attrs - ak, " stride %u", d->layouts[0].stride);
++
+ 	for (unsigned i = 0; i < OP2MTL_MAX_COLOR; i++) {
+ 		MTLRenderPipelineColorAttachmentDescriptor *c = pd.colorAttachments[i];
+ 		d->color[i] = (struct op2mtl_color_attachment){
+@@ -2158,24 +2152,7 @@
+     gLastPipelineAt = mach_absolute_time();
+     if (p->gpu && key) [cache setObject:pipeline forKey:key];
+     if (!p->gpu) __atomic_add_fetch(&gSumireBad, 1, __ATOMIC_RELAXED);
+-	double ms = msSince(t0);
+-
+-	/* what CA asked for, so a wrong colour can be traced to its pipeline */
+-	char fc[100];
+-	constantsText(&d->fragment, fc, sizeof fc);
+-	const struct op2mtl_color_attachment *c0 = &d->color[0];
+-	/* one line a pipeline (the functions only when they are not CA's uber pair), the attributes when they change */
+-	BOOL uber = !strcmp(p->v, "ca_uber_vertex_lp0") && !strcmp(p->f, "ca_uber_fragment_lp0_cp0_fo0");
+-	if (!uber)
+-		op2_trace("P%u %s + %s", p->serial, p->v, p->f);
+-	op2_trace("P%u %s %.0fms fmt %u bl %u %u/%u %u,%u,%u,%u wm %x fc %s", p->serial, p->gpu ? "ok" : "FAILED", ms,
+-	          c0->pixel_format, c0->blending, c0->rgb_op, c0->alpha_op, c0->src_rgb, c0->dst_rgb, c0->src_alpha,
+-	          c0->dst_alpha, c0->write_mask, fc);
+-	static char lastAttrs[100];
+-	if (ak && strcmp(attrs, lastAttrs)) {
+-		strlcpy(lastAttrs, attrs, sizeof lastAttrs);
+-		op2_trace("P%u attrs%s", p->serial, attrs);
+-	}
++    if (p->serial == 1 || !(p->serial % 64)) sumireReportPSO();
+ 	if (!p->gpu)
+ 		op2_trace("P%u error: %.100s", p->serial, M.last_error());
+ 	free(d);
+@@ -2298,6 +2275,9 @@
+ 		struct op2_texture *t = textureOf(tex);
+ 		if (!t || !t->gpu) {
+             __atomic_add_fetch(&gSumireDropped, 1, __ATOMIC_RELAXED);
++            unsigned *why = t && t->pixelFormat == 43 ? &gSumireMissing43 : &gSumireMissingOther;
++            unsigned drops = __atomic_add_fetch(why, 1, __ATOMIC_RELAXED);
++            if (drops == 1 || !(drops % 128)) sumireReportPSO();
+             op2_log(@"G pass skipped: colour %u (fmt %lu) %lux%lu is not a GPU texture", i, t ? (unsigned long)t->pixelFormat : 0UL, t ? (unsigned long)t->width : 0UL, t ? (unsigned long)t->height : 0UL);
+ 			return enc;
+ 		}
+@@ -2314,6 +2294,7 @@
+     while (pthread_mutex_trylock(&gPassLock) != 0) {
+         if (mach_absolute_time() - requested >= 19200000ULL) {
+             __atomic_add_fetch(&gSumireDropped, 1, __ATOMIC_RELAXED);
++            __atomic_add_fetch(&gSumireLockFail, 1, __ATOMIC_RELAXED);
+             kernelLog("V39 pass dropped lock=1000ms");
+             return enc;
+         }
+@@ -2323,13 +2304,18 @@
+     e->waitTicks = e->started - requested;
+ 	busyBegin("a render pass");   /* until endEncoding */
+     if (!M.pass_begin(gMtl, att)) {
++        __atomic_add_fetch(&gSumireBeginFail, 1, __ATOMIC_RELAXED);
+         __atomic_add_fetch(&gSumireDropped, 1, __ATOMIC_RELAXED);
+ 		busyEnd();
+ 		op2_log(@"G pass: %s", M.last_error());
+ 		pthread_mutex_unlock(&gPassLock);
+ 		return enc;
+ 	}
+-	M.set_pipeline(gMtl, NULL);   /* nothing carries over from another pass */
++    if (att[0].texture && att[1].texture) {
++        unsigned n = __atomic_add_fetch(&gSumireMRT, 1, __ATOMIC_RELAXED);
++        if (n == 1 || !(n % 256)) sumireReportPSO();
++    }
++    M.set_pipeline(gMtl, NULL);   /* nothing carries over from another pass */
+ 	memset(gTraceTex, 0, sizeof gTraceTex);   /* never a texture from another pass (it may be freed by now) */
+ 	if (gFrameTrace == 1 && gFrameTraceN < 300) {
+ 		struct op2_texture *t0 = rpd.colorAttachments[0].texture ? textureOf(rpd.colorAttachments[0].texture) : NULL;
+@@ -2692,30 +2678,6 @@
+ }
+ 
+ 
+-/*
+- * V17: a slow commit+wait means CoreAnimation render thread is blocked above us. The kernel stack says
+- * nothing about that - the thread sits in userspace - so record its own backtrace here, once per 2 s.
+- * Diagnostic only: backtrace() may allocate, so a hang right after this line is caused by the sampler.
+- */
+-static void
+-sumireWaitBacktrace(double ms)
+-{
+-	static uint64_t lastAt;
+-	uint64_t now = mach_absolute_time();
+-	if (lastAt && now - lastAt < 2 * 19200000ull)
+-		return;
+-	lastAt = now;
+-	void *frames[24];
+-	int n = backtrace(frames, sizeof(frames) / sizeof(frames[0]));
+-	char line[128];
+-	snprintf(line, sizeof(line), "V17 bt begin commit=%u ms=%.0f n=%d", gStat.commits, ms, n);
+-	kernelLog(line);
+-	for (int i = 0; i < n; i++) {
+-		snprintf(line, sizeof(line), "V17 bt %d %p", i, frames[i]);
+-		kernelLog(line);
+-	}
+-	kernelLog("V17 bt end");
+-}
+ 
+ /*
+  * A command buffer with GPU work: flush, then wait for the GPU before the buffer reports completed (its
+@@ -2742,8 +2704,6 @@
+ 	sumireTiming(SumireWait, submittedAt, finishedAt);
+ 	busyEnd();
+ 	double ms = msSince(t0);
+-	if (ms > 50.0)
+-		sumireWaitBacktrace(ms);
+ 	gStat.commits++;
+ 	gCommitsSeen = gStat.commits;
+ 	gFrameGen++;

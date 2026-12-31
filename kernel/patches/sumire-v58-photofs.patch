@@ -1,0 +1,124 @@
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -4438,6 +4438,47 @@
+ 	return ciferror;
+ }
+ 
++#if defined(ARM64_BOARD_SUMIRE)
++static unsigned
++s58_media_root(const char *name)
++{
++    if (!strncmp(name,"/private/",9)) name+=8;
++    static const char *const names[]={
++        "/var/mobile/Media", "/var/mobile/Media/DCIM",
++        "/var/mobile/Media/PhotoData", "/var/mobile/Media/PhotoData/MISC",
++        "/var/mobile/Media/PhotoData/Photos.sqlite",
++        "/var/mobile/Library/Caches/com.apple.assetsd",
++        "/var/mobile/Library/TCC/TCC.db"
++    };
++    for (unsigned i=0; i<sizeof(names)/sizeof(names[0]); ++i)
++        if (!strcmp(name,names[i])) return i;
++    return 7;
++}
++
++static void
++s58_media_result(user_addr_t path, enum uio_seg seg, unsigned op, int status)
++{
++    if (!path || seg!=UIO_USERSPACE || op>=4) return;
++    proc_t p=current_proc();
++    if (!p) return;
++    unsigned app=!strcmp(p->p_comm,"MobileSlideShow") ? 0 :
++                 !strcmp(p->p_comm,"assetsd") ? 1 :
++                 !strcmp(p->p_comm,"tccd") ? 2 : 3;
++    extern bool sumire_audio_lab_enabled(void);
++    if (app>=3 || !sumire_audio_lab_enabled()) return;
++    static unsigned attempts[3], seen[3][7][4][2];
++    if (__atomic_load_n(&attempts[app],__ATOMIC_RELAXED)>=4096 ||
++        __atomic_fetch_add(&attempts[app],1u,__ATOMIC_RELAXED)>=4096) return;
++    char buf[80];
++    size_t n=0;
++    if (copyinstr(path,buf,sizeof(buf),&n) || n<2 || n>sizeof(buf)) return;
++    if (buf[n-2]=='/') buf[n-2]=0;
++    unsigned item=s58_media_root(buf);
++    if (item>=7 || __atomic_exchange_n(&seen[app][item][op][status!=0],1u,__ATOMIC_RELAXED)) return;
++    printf("Sumire photofs app=%u item=%u op=%u err=%d\n",app,item,op,status);
++}
++#endif
++
+ /*
+  * Go through the data-protected atomically controlled open (2)
+  *
+@@ -4501,6 +4542,9 @@
+ 	error = open1(vfs_context_current(), &nd, uap->flags, &va,
+ 	    fileproc_alloc_init, NULL, retval);
+ 
++#if defined(ARM64_BOARD_SUMIRE)
++	s58_media_result(uap->path,UIO_USERSPACE,0,error);
++#endif
+ 	return error;
+ }
+ 
+@@ -4521,8 +4565,12 @@
+ 	NDINIT(&nd, LOOKUP, OP_OPEN, FOLLOW | AUDITVNPATH1,
+ 	    segflg, path, ctx);
+ 
+-	return open1at(ctx, &nd, flags, &va, fileproc_alloc_init, NULL,
++	int error = open1at(ctx, &nd, flags, &va, fileproc_alloc_init, NULL,
+ 	           retval, fd);
++#if defined(ARM64_BOARD_SUMIRE)
++	s58_media_result(path,segflg,0,error);
++#endif
++	return error;
+ }
+ 
+ int
+@@ -6200,6 +6248,9 @@
+ 	if (!(flag & AT_EACCESS)) {
+ 		kauth_cred_unref(&context.vc_ucred);
+ 	}
++#if defined(ARM64_BOARD_SUMIRE)
++	s58_media_result(path,segflg,1,error);
++#endif
+ 	return error;
+ }
+ 
+@@ -6263,6 +6314,9 @@
+ #endif
+ 	error = nameiat(&nd, fd);
+ 	if (error) {
++#if defined(ARM64_BOARD_SUMIRE)
++	s58_media_result(path,segflg,2,error);
++#endif
+ 		return error;
+ 	}
+ 	fsec = KAUTH_FILESEC_NONE;
+@@ -6368,6 +6422,9 @@
+ 	if (fsec != KAUTH_FILESEC_NONE) {
+ 		kauth_filesec_free(fsec);
+ 	}
++#if defined(ARM64_BOARD_SUMIRE)
++	s58_media_result(path,segflg,2,error);
++#endif
+ 	return error;
+ }
+ 
+@@ -8733,6 +8790,9 @@
+ continue_lookup:
+ 	error = nameiat(&nd, fd);
+ 	if (error) {
++#if defined(ARM64_BOARD_SUMIRE)
++	s58_media_result(path,segflg,3,error);
++#endif
+ 		return error;
+ 	}
+ 	dvp = nd.ni_dvp;
+@@ -8823,6 +8883,9 @@
+ 		vnode_put(dvp);
+ 	}
+ 
++#if defined(ARM64_BOARD_SUMIRE)
++	s58_media_result(path,segflg,3,error);
++#endif
+ 	return error;
+ }
+ 

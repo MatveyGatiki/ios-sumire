@@ -1,0 +1,569 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -163,7 +163,7 @@
+     size_t n=4*sizeof(uint64_t);
+     return !sysctlbyname("kern.sumire_click",pair,&n,NULL,0) && n==4*sizeof(uint64_t);
+ }
+-/* Sumire v52, only in SpringBoard, short keys from a verified audio lab.
++/* Sumire v53, only in SpringBoard, short keys from a verified audio lab.
+  * Resolve selectors by encoding, with no IMP replacements. All AV calls
+  * run on one worker, all SpringBoard UI calls on its main queue. */
+ @protocol S48UI
+@@ -209,7 +209,7 @@
+ s48_log(uint64_t key,unsigned kind,unsigned level,unsigned code)
+ {
+     char out[120];
+-    snprintf(out,sizeof out,"V52 hud tick=%llu key=%llu kind=%u level=%u code=%u",
++    snprintf(out,sizeof out,"V53 hud tick=%llu key=%llu kind=%u level=%u code=%u",
+         mach_absolute_time(),key>>1,kind,level,code);
+     kernelLog(out);
+ }
+@@ -220,9 +220,9 @@
+      * 4 is a readback of that exact click. Never guess a progress value. */
+     unsigned expected=kind==4 ? level : 1001;
+     if (!s48_current(key,expected)) return 1;
+-    Class<S48UI> vc=(Class<S48UI>)objc_getClass("VolumeControl");
+-    Class<S48UI> hc=(Class<S48UI>)objc_getClass("SBHUDController");
+-    Class view=objc_getClass("SBVolumeHUDView");
++    Class<S48UI> vc=(Class<S48UI>)NSClassFromString(@"VolumeControl");
++    Class<S48UI> hc=(Class<S48UI>)NSClassFromString(@"SBHUDController");
++    Class view=NSClassFromString(@"SBVolumeHUDView");
+     if (!S48_CHECK(vc,sharedVolumeControl,"@16@0:8") ||
+         !S48_CHECK(hc,sharedHUDController,"@16@0:8") || !view) return 2;
+     id<S48UI> control=[vc sharedVolumeControl], manager=[hc sharedHUDController];
+@@ -352,64 +352,7 @@
+     return YES;
+ }
+ 
+-/* s52_layout_begin
+- * Keep a full 44pt target in an empty space of this portrait layout.
+- * All rectangles are in the same window coordinates. */
+-struct s52_layout {
+-    CGRect frames[24];
+-    unsigned count;
+-};
+-static void
+-s52_record(struct s52_layout *g, CGRect frame)
+-{
+-    if (g->count<24) g->frames[g->count++]=frame;
+-    else g->count=25;
+-}
+-static int
+-s52_place(const struct s52_layout *g,CGRect window,CGRect *out)
+-{
+-    CGFloat w=window.size.width,h=window.size.height;
+-    if (!(w>=300 && w<=500 && h>w && h<=1000 &&
+-          window.origin.x==0 && window.origin.y==0 && g->count>=2 && g->count<=24))
+-        return 0;
+-    CGFloat right=0, bottom=0, side=128, top=h, wide=0;
+-    for (unsigned i=0;i<g->count;++i) {
+-        CGRect f=g->frames[i];
+-        CGFloat a=f.size.width,b=f.size.height;
+-        if (!(a>=32 && b>=32 && a<=w && b<=h && f.origin.x>=0 && f.origin.y>=0 &&
+-              f.origin.x+a<=w && f.origin.y+b<=h)) return 0;
+-        right=MAX(right,f.origin.x+a);
+-        bottom=MAX(bottom,f.origin.y+b);
+-        top=MIN(top,f.origin.y);
+-        side=MIN(side,MIN(a,b));
+-        if (a>=1.7*b && a<=2.6*b && a<=w*0.5) wide=a;
+-    }
+-    if (!wide) wide=MIN(w*0.42,side*2);
+-    if (side>=44 && wide>=100 && bottom<=h-8) {
+-        CGRect r=CGRectMake(right-wide,bottom-side,wide,side);
+-        int ok=r.origin.x>=8 && r.origin.y>=72 && right<=w-8;
+-        for (unsigned i=0;ok && i<g->count;++i) {
+-            CGRect a=g->frames[i];
+-            ok=right+4<=a.origin.x || a.origin.x+a.size.width+4<=r.origin.x ||
+-                bottom+4<=a.origin.y || a.origin.y+a.size.height+4<=r.origin.y;
+-        }
+-        if (ok) { *out=r; return 1; }
+-    }
+-    if (top>=148) {
+-        *out=CGRectMake((w-152)*0.5,top-64,152,48);
+-        return 2;
+-    }
+-    return 0;
+-}
+-/* s52_layout_end */
+-
+-@protocol S52Placement <S50View>
+-- (CGRect)convertRect:(CGRect)rect toView:(id)view;
+-@end
+-static void s52_attach(id<S50View>,const struct s52_layout *);
+-
+ struct s50_tiles {
+-    struct s52_layout layout;
+     Class module, slider, button;
+     unsigned seen, tiles, bars, fills, dots;
+ };
+@@ -419,7 +362,6 @@
+     if (!v || depth>30 || s->seen>=1600) return;
+     ++s->seen;
+     if ([v isKindOfClass:s->module]) {
+-        if (!inside) s52_record(&s->layout,[(id<S52Placement>)v convertRect:v.bounds toView:v.window]);
+         inside=YES;
+         if (s51_paint(v,0)) ++s->tiles;
+     } else if (inside && [v isKindOfClass:s->slider]) {
+@@ -452,8 +394,8 @@
+     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,260*NSEC_PER_MSEC),
+         dispatch_get_main_queue(),^{
+         unsigned path=0;
+-        struct s50_tiles s={.module=objc_getClass("CCUIContentModuleContainerView"),
+-            .slider=objc_getClass("CCUIModuleSliderView"),.button=objc_getClass("CCUIRoundButton")};
++        struct s50_tiles s={objc_getClass("CCUIContentModuleContainerView"),
++            objc_getClass("CCUIModuleSliderView"),objc_getClass("CCUIRoundButton"),0,0,0,0,0};
+         @try {
+             if ([guard isUILocked] || ![cc isVisible] || !s.module ||
+                 mach_absolute_time()-stroke>2400*19200ULL) path=4;
+@@ -465,13 +407,11 @@
+                     if (w.hidden || ![w isKindOfClass:window]) continue;
+                     path=2;
+                     s50_visit(w,&s,0,NO);
+-                    if (s.seen<1600 && s.layout.count==s.tiles) s52_attach(w,&s.layout);
+-                    break;
+                 }
+             }
+         } @catch (__unused NSException *e) { path=3; }
+         char line[128];
+-        snprintf(line,sizeof line,"V52 panel end=%llu path=%u views=%u tiles=%u bars=%u fills=%u dots=%u",
++        snprintf(line,sizeof line,"V53 panel end=%llu path=%u views=%u tiles=%u bars=%u fills=%u dots=%u",
+             stroke,path,s.seen,s.tiles,s.bars,s.fills,s.dots);
+         kernelLog(line);
+     });
+@@ -480,9 +420,9 @@
+ static unsigned
+ s49_open(uint64_t stroke,unsigned *flags,unsigned *edge)
+ {
+-    Class<S49Center> cls=(Class<S49Center>)objc_getClass("SBControlCenterController");
+-    Class<S49Center> lock=(Class<S49Center>)objc_getClass("SBLockScreenManager");
+-    Class<S49Center> sb=(Class<S49Center>)objc_getClass("SpringBoard");
++    Class<S49Center> cls=(Class<S49Center>)NSClassFromString(@"SBControlCenterController");
++    Class<S49Center> lock=(Class<S49Center>)NSClassFromString(@"SBLockScreenManager");
++    Class<S49Center> sb=(Class<S49Center>)NSClassFromString(@"SpringBoard");
+     if (!S48_CHECK(cls,sharedInstanceIfExists,"@16@0:8") ||
+         !S48_CHECK(lock,sharedInstance,"@16@0:8") ||
+         !S48_CHECK(sb,sharedApplication,"@16@0:8")) return 1;
+@@ -524,7 +464,7 @@
+         @try { code=s49_open(stroke,&flags,&edge); }
+         @catch (__unused NSException *e) {}
+         char line[112];
+-        snprintf(line,sizeof line,"V52 center tick=%llu end=%llu edge=%u flags=%u code=%u",
++        snprintf(line,sizeof line,"V53 center tick=%llu end=%llu edge=%u flags=%u code=%u",
+             mach_absolute_time(),stroke,edge,flags,code);
+         kernelLog(line);
+     });
+@@ -538,7 +478,7 @@
+     static int previous=-1;
+     static unsigned lastRing,lastMedia,lastCat,lastCurrent;
+     uint64_t begin=mach_absolute_time();
+-    Class<S48AV> cls=(Class<S48AV>)objc_getClass("AVSystemController");
++    Class<S48AV> cls=(Class<S48AV>)NSClassFromString(@"AVSystemController");
+     id<S48AV> av=S48_CHECK(cls,sharedAVSystemController,"@16@0:8") ?
+         [cls sharedAVSystemController] : nil;
+     unsigned route=2, ring=1001, media=1001, current=1001, cat=0;
+@@ -561,7 +501,7 @@
+         }
+     }
+     char line[128];
+-    snprintf(line,sizeof line,"V52 av key=%llu route=%u abi=%u ring=%u media=%u cat=%u now=%u us=%llu",
++    snprintf(line,sizeof line,"V53 av key=%llu route=%u abi=%u ring=%u media=%u cat=%u now=%u us=%llu",
+         key>>1,route,get+2u*active,ring,media,cat,current,(mach_absolute_time()-begin)*10/192);
+     kernelLog(line);
+     BOOL same=previous==0 && !route && lastRing==ring && lastMedia==media &&
+@@ -582,14 +522,14 @@
+ {
+     static uint64_t last,start,done;
+     uint64_t pair[4], now=mach_absolute_time();
+-    if (!s48_read(pair)) { kernelLog("V52 click unavailable"); return; }
++    if (!s48_read(pair)) { kernelLog("V53 click unavailable"); return; }
+     if (start && pair[2]>start) s49_checkStroke(pair[2],now);
+     if (!start) {
+         start=now;
+         int t=-1;
+         if (notify_register_check(S48_NAME,&t)==0) s48_token=t;
+-        kernelLog(s48_token>=0 ? "V52 click ready" : "V52 click notify_error");
+-        (void)[[objc_getClass("NSNotificationCenter") defaultCenter] addObserverForName:
++        kernelLog(s48_token>=0 ? "V53 click ready" : "V53 click notify_error");
++        (void)[[NSNotificationCenter defaultCenter] addObserverForName:
+             @"AVSystemController_SystemVolumeDidChangeNotification"
+             object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+                 __atomic_store_n(&s48_notice,mach_absolute_time(),__ATOMIC_RELEASE);
+@@ -615,7 +555,7 @@
+         dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+         @autoreleasepool {
+             @try { s48_next(); }
+-            @catch (__unused NSException *e) { kernelLog("V52 click exception"); }
++            @catch (__unused NSException *e) { kernelLog("V53 click exception"); }
+         }
+     });
+ }
+@@ -630,7 +570,7 @@
+             dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+             @autoreleasepool {
+                 @try { s48_next(); }
+-                @catch (__unused NSException *e) { kernelLog("V52 click exception"); }
++                @catch (__unused NSException *e) { kernelLog("V53 click exception"); }
+             }
+         });
+     });
+@@ -669,7 +609,7 @@
+ 	gMtl = d;
+ 	op2_trace("G GPU rendering through op2mtl (%.60s)", M.device_name(d));
+     char version[112];
+-    snprintf(version, sizeof version, "V52 plugin=35 %.24s capture=off pso=64", getprogname());
++    snprintf(version, sizeof version, "V53 plugin=36 %.24s capture=off pso=64", getprogname());
+     kernelLog(version);
+     sumireAudioSchedule();
+ 
+@@ -759,10 +699,10 @@
+ 			desc = protocol_getMethodDescription(gProtocols[i], selector, YES, YES);
+ 		}
+ 		if (desc.name != NULL && desc.types != NULL) {
+-			return [objc_getClass("NSMethodSignature") signatureWithObjCTypes:desc.types];
++			return [NSMethodSignature signatureWithObjCTypes:desc.types];
+ 		}
+ 	}
+-	return [objc_getClass("NSMethodSignature") signatureWithObjCTypes:"v@:"];
++	return [NSMethodSignature signatureWithObjCTypes:"v@:"];
+ }
+ 
+ static void
+@@ -3128,321 +3068,6 @@
+     return strcmp(prog,"com.apple.WebKit.WebContent") && strcmp(prog,"mediaserverd");
+ }
+ 
+-/* 16H81 stills only. Settings and the Home Screen share the importer
+- * and native grid. Neither route enumerates the user's photo library.
+- * No UIKit load command in the driver used by non-UI processes. */
+-@protocol S52UI <S49Center,S50View>
+-+ (id)alloc;
+-+ (id)mainScreen;
+-+ (id)buttonWithType:(NSInteger)type;
+-+ (NSDictionary *)_wallpaperFilesByIDAtPath:(NSString *)path;
+-- (id)initWithWallpaperFiles:(NSArray *)files referenceSize:(CGSize)size;
+-- (id)initWithScreenReferenceSize:(CGSize)size;
+-- (NSArray *)wallpaperItemsOfType:(NSInteger)kind;
+-- (BOOL)isComplete;
+-- (NSString *)fullsizeImagePath;
+-- (NSString *)thumbnailImagePath;
+-- (CGRect)_referenceBounds;
+-- (id)initWithWallpaperItems:(NSArray *)items;
+-- (id)navigationController;
+-- (id)topViewController;
+-- (void)setTitle:(NSString *)title;
+-- (void)pushViewController:(id)vc animated:(BOOL)animated;
+-- (void)dismissAnimated:(BOOL)animated;
+-- (id)initWithRootViewController:(id)root;
+-- (id)initWithBarButtonSystemItem:(NSInteger)item target:(id)target action:(SEL)action;
+-- (id<S52UI>)navigationItem;
+-- (void)setLeftBarButtonItem:(id)bar;
+-- (void)presentViewController:(id)vc animated:(BOOL)animated completion:(void(^)(void))block;
+-- (void)dismissViewControllerAnimated:(BOOL)animated completion:(void(^)(void))block;
+-- (id<S52UI>)presentedViewController;
+-- (id<S52UI>)presentingViewController;
+-- (id<S52UI>)rootViewController;
+-- (id<S52UI>)homeScreenViewController;
+-- (id<S52UI>)viewIfLoaded;
+-- (NSArray *)windows;
+-- (void)setFrame:(CGRect)frame;
+-- (void)setTitle:(NSString *)title forState:(NSUInteger)state;
+-- (void)addTarget:(id)target action:(SEL)action forControlEvents:(NSUInteger)flags;
+-- (void)addSubview:(id)view;
+-- (void)removeFromSuperview;
+-- (id)hitTest:(CGPoint)point withEvent:(id)event;
+-@end
+-#define S52_CLASS(c) ((Class<S52UI>)objc_lookUpClass(#c))
+-#define S52_NEW(c) ((id<S52UI>)[S52_CLASS(c) alloc])
+-static BOOL
+-s51_method(Class cls,SEL sel,const char *encoding)
+-{
+-    Method m=class_getInstanceMethod(cls,sel);
+-    return m && !strcmp(method_getTypeEncoding(m),encoding);
+-}
+-static void
+-s52_log(unsigned step,unsigned count,unsigned route)
+-{
+-    char line[88];
+-    snprintf(line,sizeof line,"V52 stills grid=%u count=%u route=%u",step,count,route);
+-    kernelLog(line);
+-}
+-static NSString *const s52_dir=@"/Library/Wallpaper/iPhone";
+-static BOOL
+-s52_path(NSString *path)
+-{
+-    return [path isKindOfClass:NSString.class] &&
+-        [path.stringByDeletingLastPathComponent isEqualToString:s52_dir] &&
+-        ([path.pathExtension.lowercaseString isEqualToString:@"jpg"] ||
+-         [path.pathExtension.lowercaseString isEqualToString:@"png"]);
+-}
+-static id<S52UI>
+-s52_grid(unsigned route)
+-{
+-    Class<S52UI> importer=S52_CLASS(WallpaperItemImporter),grid=S52_CLASS(WallpaperGridViewController);
+-    id<S52UI> screen=[S52_CLASS(UIScreen) mainScreen];
+-    if (!s51_method((Class)importer,@selector(initWithScreenReferenceSize:),"@32@0:8{CGSize=dd}16") ||
+-        !s51_method((Class)importer,@selector(wallpaperItemsOfType:),"@24@0:8q16") ||
+-        !s51_method((Class)grid,@selector(initWithWallpaperItems:),"@24@0:8@16") ||
+-        !S48_CHECK(screen,_referenceBounds,"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8")) {
+-        s52_log(1,0,route);
+-        return nil;
+-    }
+-    CGSize size=[screen _referenceBounds].size;
+-    if (!(size.width>0 && size.width<2048 && size.height>0 && size.height<4096)) {
+-        s52_log(2,0,route);
+-        return nil;
+-    }
+-    id<S52UI> source=[(id<S52UI>)[importer alloc] initWithScreenReferenceSize:size];
+-    NSArray *raw=[source wallpaperItemsOfType:1];
+-    Class item=objc_lookUpClass("WallpaperStillItem");
+-    NSMutableArray *ok=[NSMutableArray array];
+-    for (unsigned pass=0;pass<2;++pass) {
+-        if (pass) {
+-            if (!S48_CHECK(importer,_wallpaperFilesByIDAtPath:,"@24@0:8@16") ||
+-                !s51_method(item,@selector(initWithWallpaperFiles:referenceSize:),"@40@0:8@16{CGSize=dd}24"))
+-                break;
+-            NSDictionary *groups=[importer _wallpaperFilesByIDAtPath:s52_dir];
+-            if (![groups isKindOfClass:NSDictionary.class] || groups.count>128) break;
+-            NSMutableArray *items=[NSMutableArray array];
+-            for (id key in [groups.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+-                NSArray *files=groups[key];
+-                if (![files isKindOfClass:NSArray.class] || files.count<2 || files.count>12) continue;
+-                id entry=[S52_NEW(WallpaperStillItem) initWithWallpaperFiles:files referenceSize:CGSizeMake(414,736)];
+-                if (entry) [items addObject:entry];
+-            }
+-            raw=items;
+-        }
+-        if (![raw isKindOfClass:NSArray.class] || raw.count>128) continue;
+-        for (id<S52UI> entry in raw)
+-            if ([entry isKindOfClass:item] && [entry isComplete] && s52_path([entry fullsizeImagePath]) &&
+-                s52_path([entry thumbnailImagePath])) [ok addObject:entry];
+-        s52_log(3+pass,(unsigned)ok.count,route);
+-        if (ok.count) break;
+-    }
+-    if (!ok.count) return nil;
+-    id<S52UI> vc=[(id<S52UI>)[grid alloc] initWithWallpaperItems:[ok copy]];
+-    [vc setTitle:[[NSBundle bundleForClass:(Class)grid]
+-        localizedStringForKey:@"MAGIC_WALLPAPER_STILLS" value:@"Stills" table:nil]];
+-    return vc;
+-}
+-
+-static void
+-s51_grid(id<S52UI> sender,__unused SEL cmd)
+-{
+-    @try {
+-        id<S52UI> nav=[sender navigationController];
+-        if (![objc_getClass("NSThread") isMainThread] || !nav || [nav topViewController]!=sender) return;
+-        id<S52UI> vc=s52_grid(0);
+-        if (vc && [nav topViewController]==sender) {
+-            [nav pushViewController:vc animated:YES];
+-            s52_log([nav topViewController]==vc ? 5 : 6,0,0);
+-        }
+-    } @catch (__unused NSException *e) { s52_log(7,0,0); }
+-}
+-
+-static BOOL
+-s51_install(void)
+-{
+-    Class cls=objc_lookUpClass("WallpaperController");
+-    Class importer=objc_lookUpClass("WallpaperItemImporter");
+-    Class grid=objc_lookUpClass("WallpaperGridViewController");
+-    SEL sel=sel_registerName("_pushAlbumListTableViewController");
+-    if (!cls || !importer || !grid || !s51_method(cls,sel,"v16@0:8") ||
+-        !s51_method(importer,@selector(initWithScreenReferenceSize:),"@32@0:8{CGSize=dd}16") ||
+-        !s51_method(importer,@selector(wallpaperItemsOfType:),"@24@0:8q16") ||
+-        !s51_method(grid,@selector(initWithWallpaperItems:),"@24@0:8@16")) return NO;
+-    Method method=class_getInstanceMethod(cls,sel);
+-    if (class_getInstanceMethod(class_getSuperclass(cls),sel)==method) return NO;
+-    if (method_getImplementation(method)!=(IMP)s51_grid) {
+-        method_setImplementation(method,(IMP)s51_grid);
+-        kernelLog("V52 stills installed");
+-    }
+-    return YES;
+-}
+-static void
+-s51_settings(void)
+-{
+-    const char *p=getprogname();
+-    if (!p || strcmp(p,"Preferences")) return;
+-    uint32_t v=0;
+-    size_t n=sizeof(v);
+-    if (sysctlbyname("kern.sumire_stills",&v,&n,NULL,0) || n!=sizeof(v) || v!=52) return;
+-    dispatch_async(dispatch_get_main_queue(),^{
+-        if (s51_install()) return;
+-        static id observer;
+-        NSNotificationCenter *nc=[objc_getClass("NSNotificationCenter") defaultCenter];
+-        observer=[nc addObserverForName:NSBundleDidLoadNotification object:nil
+-            queue:[objc_getClass("NSOperationQueue") mainQueue] usingBlock:^(__unused NSNotification *note){
+-                if (s51_install() && observer) {
+-                    [[objc_getClass("NSNotificationCenter") defaultCenter] removeObserver:observer];
+-                    observer=nil;
+-                }
+-            }];
+-        kernelLog("V52 stills waiting");
+-    });
+-}
+-
+-/* This action belongs only to this boot's button, inside the currently
+- * visible unlocked Control Center. Present from the home screen only after
+- * dismissal. The native preview owns Cancel and Set. */
+-@interface Sumire52Stills : NSObject
+-+ (void)open:(id)sender;
+-+ (void)done:(id)sender;
+-@end
+-static __weak id<S52UI> s52_nav, s52_button;
+-static BOOL
+-s52_awake(void)
+-{
+-    uint64_t pair[4];
+-    id<S52UI> guard=[S52_CLASS(SBLockScreenManager) sharedInstance];
+-    return guard && ![guard isUILocked] && s48_read(pair) && !pair[3];
+-}
+-static id<S52UI>
+-s52_root(id<S52UI> w)
+-{
+-    if (w.hidden || ![w isKindOfClass:S52_CLASS(SBHomeScreenWindow)]) return nil;
+-    id<S52UI> root=w.rootViewController;
+-    if (root.presentedViewController) return nil;
+-    if (!root || root.viewIfLoaded.window!=w) {
+-        if (!S48_CHECK(w,homeScreenViewController,"@16@0:8")) return nil;
+-        root=w.homeScreenViewController;
+-    }
+-    return root && root.viewIfLoaded.window==w && !root.presentedViewController ? root : nil;
+-}
+-static id<S52UI>
+-s52_host(id<S52UI> ui)
+-{
+-    for (id<S52UI> w in [ui windows]) {
+-        id<S52UI> root=s52_root(w);
+-        if (root) return root;
+-    }
+-    id<S52UI> controller=[S52_CLASS(SBUIController) sharedInstanceIfExists];
+-    return S48_CHECK(controller,window,"@16@0:8") ? s52_root(controller.window) : nil;
+-}
+-static void
+-s52_show(id<S52UI> cc, unsigned round)
+-{
+-    @try {
+-        if (!s52_awake() || !cc || s52_nav) { s52_log(8,0,1); return; }
+-        id<S52UI> ui=[S52_CLASS(SpringBoard) sharedApplication];
+-        BOOL waiting=[cc isVisible] || [cc isPresentedOrDismissing] || ![ui isShowingHomescreen];
+-        id<S52UI> root=waiting ? nil : s52_host(ui);
+-        if (!root) {
+-            if (round<12) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,125*NSEC_PER_MSEC),
+-                dispatch_get_main_queue(),^{ s52_show(cc,round+1); });
+-            else s52_log(waiting ? 9 : 10,0,1);
+-            return;
+-        }
+-        if (!S52_CLASS(WallpaperGridViewController)) {
+-            NSBundle *bundle=[NSBundle bundleWithPath:@"/System/Library/PreferenceBundles/Wallpaper.bundle"];
+-            if (![bundle load]) { s52_log(11,0,1); return; }
+-        }
+-        id<S52UI> grid=s52_grid(1);
+-        if (!grid) { s52_log(12,0,1); return; }
+-        id bar=[S52_NEW(UIBarButtonItem) initWithBarButtonSystemItem:0
+-                target:Sumire52Stills.class action:@selector(done:)];
+-        [grid.navigationItem setLeftBarButtonItem:bar];
+-        id<S52UI> nav=[S52_NEW(UINavigationController) initWithRootViewController:grid];
+-        if (!nav || !bar || !s52_awake() || ![ui isShowingHomescreen] ||
+-            [cc isVisible] || [cc isPresentedOrDismissing] || root!=s52_host(ui)) {
+-            s52_log(13,0,1); return;
+-        }
+-        s52_nav=nav;
+-        [root presentViewController:nav animated:YES completion:^{
+-            @try {
+-                BOOL visible=nav.viewIfLoaded.window && nav.presentingViewController;
+-                s52_log(visible ? 15 : 16,0,1);
+-            } @catch (__unused NSException *e) { s52_log(17,0,1); }
+-        }];
+-        s52_log(14,0,1);
+-    } @catch (__unused NSException *e) { s52_log(17,0,1); }
+-}
+-@implementation Sumire52Stills
+-+ (void)done:(__unused id)sender
+-{
+-    @try {
+-        id<S52UI> nav=s52_nav;
+-        if (nav && !nav.presentedViewController && nav.presentingViewController.presentedViewController==nav) {
+-            [nav dismissViewControllerAnimated:YES completion:nil];
+-            s52_nav=nil;
+-            s52_log(18,0,1);
+-        }
+-    } @catch (__unused NSException *e) { s52_log(19,0,1); }
+-}
+-+ (void)open:(id<S52UI>)sender
+-{
+-    @try {
+-        id<S52UI> cc=[S52_CLASS(SBControlCenterController) sharedInstanceIfExists];
+-        if (![objc_getClass("NSThread") isMainThread] || !sender || sender!=s52_button || !s52_awake() ||
+-            ![sender.window isKindOfClass:objc_lookUpClass("SBControlCenterWindow")] ||
+-            ![cc isVisible] || !S48_CHECK(cc,dismissAnimated:,"v20@0:8B16")) {
+-            s52_log(20,0,1); return;
+-        }
+-        s52_button=nil;
+-        [sender removeFromSuperview];
+-        s52_log(21,0,1);
+-        [cc dismissAnimated:YES];
+-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,300*NSEC_PER_MSEC),
+-            dispatch_get_main_queue(),^{ s52_show(cc,0); });
+-    } @catch (__unused NSException *e) { s52_log(22,0,1); }
+-}
+-@end
+-static void
+-s52_watch(id<S52UI> button)
+-{
+-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),
+-        dispatch_get_main_queue(),^{
+-        if (button!=s52_button) return;
+-        @try {
+-            id<S52UI> cc=[S52_CLASS(SBControlCenterController) sharedInstanceIfExists];
+-            if (button.window && [cc isVisible] && s52_awake()) { s52_watch(button); return; }
+-        } @catch (__unused NSException *e) {}
+-        [button removeFromSuperview];
+-        s52_button=nil;
+-    });
+-}
+-static void
+-s52_attach(id<S50View> window,const struct s52_layout *layout)
+-{
+-    id<S52UI> w=(id<S52UI>)window;
+-    [s52_button removeFromSuperview];
+-    s52_button=nil;
+-    CGRect frame;
+-    int place=s52_place(layout,w.bounds,&frame);
+-    if (!place || !s52_awake()) { s52_log(23,layout->count,1); return; }
+-    id<S52UI> button=[S52_CLASS(UIButton) buttonWithType:0];
+-    [button setFrame:frame];
+-    [button setTitle:@"РћР±РѕРё" forState:0];
+-    [button addTarget:Sumire52Stills.class action:@selector(open:) forControlEvents:1U<<6];
+-    if (!button || !s51_paint(button,0)) { s52_log(24,0,1); return; }
+-    [w addSubview:button];
+-    s52_button=button;
+-    s52_watch(button);
+-    CGPoint center=CGPointMake(frame.origin.x+0.5*frame.size.width,frame.origin.y+0.5*frame.size.height);
+-    id target=[w hitTest:center withEvent:nil];
+-    char line[96];
+-    snprintf(line,sizeof line,"V52 stills button=%d hit=%u modules=%u",place,
+-             target==button || [target isDescendantOfView:button] ? 1u : 0u,layout->count);
+-    kernelLog(line);
+-}
+-
+ /* Preferences crash frames are captured by XNU. */
+ /*
+  * HomeButtonType 2 on an iPhone 6 Plus (round fable-34): Control Center's status bar asks UIKit's status-bar visual
+@@ -3463,7 +3088,7 @@
+ 			        object_getClassName(other));
+ 		if ([other isKindOfClass:[NSArray class]])
+ 			other = [NSSet setWithArray:other];
+-		else if ([other isKindOfClass:[objc_getClass("NSOrderedSet") class]])
++		else if ([other isKindOfClass:[NSOrderedSet class]])
+ 			other = [other set];
+ 		else
+ 			other = nil;
+@@ -3511,7 +3136,6 @@
+ __attribute__((constructor)) static void
+ registerOP2Metal(void)
+ {
+-    s51_settings();
+ 	if (!shownToThisProcess()) {
+ 		return;
+ 	}

@@ -1,0 +1,116 @@
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -640,6 +640,41 @@
+     return n==32 ? n : 0;
+ }
+ 
++/* Каждый индекс имеет одно имя процесса и одну постоянную метку.
++ * Первые десять форматов сохраняют прежние строки для проверки сборки. */
++struct s69_kind { const char *name,*tag; };
++static const struct s69_kind s69_kinds[]={
++    {"Preferences","pref"},
++    {"SpringBoard","sb"},
++    {"MobileSlideShow","photo"},
++    {"assetsd","asset"},
++    {"mediaserverd","media"},
++    {"PhotosWidget","widget"},
++    {"itunescloudd","itunes"},
++    {"Calculator","calc"},
++    {"Contacts","contacts"},
++    {"Stocks","stocks"},
++    {"Reminders","reminders"},
++    {"AppleTV","tv"},
++    {"contactsd","contactsd"},
++    {"dataaccessd","dataaccess"},
++    {"accountsd","accounts"},
++    {"Home","home"},
++    {"Compass","compass"},
++    {"medialibraryd","library"},
++    {"MobileNotes","notes"},
++    {"Music","music"},
++    {"MobileMail","mail"},
++    {"Maps","maps"},
++    {"Weather","weather"},
++    {"Files","files"},
++    {"Books","books"},
++    {"FindMyFriends","friends"},
++    {"Bridge","bridge"},
++    {"Podcasts","podcasts"},
++    {"News","news"},
++    {"Camera","camera"},
++};
+ static void
+ s50_prefthrow(vm_map_t map, uint32_t slide, uint64_t tick, unsigned kind)
+ {
+@@ -663,7 +698,11 @@
+      * Keep the first 16 complete shared-cache frames. */
+     if (n>16) n=16;
+     char line[252];
+-    int k=snprintf(line,sizeof(line),
++    int k;
++    if (kind>=10)
++        k=snprintf(line,sizeof(line),"Sumire %sthrow tick=%llu slide=%x code=%u n=%u bt:",
++            s69_kinds[kind].tag,tick,slide,code,n);
++    else k=snprintf(line,sizeof(line),
+         kind==7 ? "Sumire calcthrow tick=%llu slide=%x code=%u n=%u bt:" :
+         kind==8 ? "Sumire contactsthrow tick=%llu slide=%x code=%u n=%u bt:" :
+         kind==9 ? "Sumire stocksthrow tick=%llu slide=%x code=%u n=%u bt:" :
+@@ -679,14 +718,18 @@
+     printf("%s\n",line);
+ }
+ 
+-/* SIGABRT from Preferences, SpringBoard, Photos, assetsd, mediaserverd, PhotosWidget, itunescloudd and the three 16H81 test apps. The current thread is not necessarily t0.
+- * Bound the walk and emit only return addresses, never exception text. */
+-void sumire_ui_abort(unsigned kind);
++/* Только аппаратные адреса стека текущего потока. Для SIGSEGV и SIGBUS
++ * __cf_except_bt не используется, поскольку исключения ObjC могло не быть. */
++void sumire_ui_fault(const char *name,int pid,unsigned sig);
+ void
+-sumire_ui_abort(unsigned kind)
+-{
+-    static unsigned reports[10];
+-    if (kind>=sizeof(reports)/sizeof(reports[0]) || __atomic_fetch_add(&reports[kind],1u,__ATOMIC_RELAXED)>=4) return;
++sumire_ui_fault(const char *name,int pid,unsigned sig)
++{
++    enum { kinds=sizeof s69_kinds/sizeof s69_kinds[0] };
++    static unsigned reports[kinds][2];
++    if (!name || pid<=0 || (sig!=6 && sig!=10 && sig!=11)) return;
++    unsigned kind=0;
++    while (kind<kinds && strcmp(name,s69_kinds[kind].name)) ++kind;
++    if (kind==kinds || __atomic_fetch_add(&reports[kind][sig!=6],1u,__ATOMIC_RELAXED)>=4) return;
+     thread_t th=current_thread();
+     arm_saved_state_t *state=find_user_regs(th);
+     if (!state || !is_saved_state64(state)) return;
+@@ -698,9 +741,19 @@
+     if (region) vm_shared_region_deallocate(region);
+     vm_map_t map=get_task_map(task);
+     uint64_t tick=mach_absolute_time();
+-    s50_prefthrow(map,slide,tick,kind);
++    if (sig==6) s50_prefthrow(map,slide,tick,kind);
+     char line[252];
+-    int n=snprintf(line,sizeof(line),
++    int n;
++    if (sig!=6) {
++        if ((pc&3) || (lr&3) || pc-slide<0x180000000ULL || pc-slide>=0x1aeffc000ULL ||
++            lr-slide<0x180000000ULL || lr-slide>=0x1aeffc000ULL) return;
++        n=snprintf(line,sizeof(line),
++            "Sumire fault k=%u pid=%d sig=%u tick=%llu slide=%x pc=%llx lr=%llx bt:",
++            kind,pid,sig,tick,slide,pc,lr);
++    } else if (kind>=10) {
++        n=snprintf(line,sizeof(line),"Sumire %sabort tick=%llu slide=%x pc=%llx lr=%llx bt:",
++            s69_kinds[kind].tag,tick,slide,pc,lr);
++    } else n=snprintf(line,sizeof(line),
+         kind==7 ? "Sumire calcabort tick=%llu slide=%x pc=%llx lr=%llx bt:" :
+         kind==8 ? "Sumire contactsabort tick=%llu slide=%x pc=%llx lr=%llx bt:" :
+         kind==9 ? "Sumire stocksabort tick=%llu slide=%x pc=%llx lr=%llx bt:" :
+@@ -718,7 +771,9 @@
+         if (n<0 || (unsigned)n+18>=sizeof(line) ||
+             mach_absolute_time()-start>76800 ||
+             vm_map_read_user(map,fp,frame,sizeof(frame))!=KERN_SUCCESS) break;
+-        n+=snprintf(line+n,sizeof(line)-n," %llx",frame[1]);
++        if (sig==6 || (!(frame[1]&3) && frame[1]-slide>=0x180000000ULL &&
++            frame[1]-slide<0x1aeffc000ULL))
++            n+=snprintf(line+n,sizeof(line)-n," %llx",frame[1]);
+         if (frame[0]<=fp) break;
+         fp=frame[0];
+     }

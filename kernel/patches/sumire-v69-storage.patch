@@ -1,0 +1,142 @@
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -1803,15 +1803,17 @@
+ #include <libkern/crypto/sha2.h>
+ #include <libkern/zlib.h>
+ extern vm_offset_t ml_static_ptovirt(vm_offset_t);
+-#define SUMIRE_AUDIO_COUNT 7628u
+-#define SUMIRE_AUDIO_BYTES 31520141u
+-#define SUMIRE_WIRE_BYTES 7130780u
+-static const uint8_t sumire_wire_sha[32] = { 0xe3, 0xca, 0xd2, 0x0c, 0xf9, 0x18, 0x68, 0x3b, 0xc5, 0x0d, 0xe3, 0xde, 0xe6, 0x8b, 0x3a, 0x79, 0xc9, 0x2a, 0xea, 0xf0, 0xb5, 0xfb, 0x31, 0x4d, 0xcc, 0x99, 0xfb, 0xc8, 0xae, 0x2a, 0xf3, 0x24 };
++#define SUMIRE_AUDIO_COUNT 9409u
++#define SUMIRE_AUDIO_BYTES 38879233u
++#define SUMIRE_WIRE_BYTES 8317851u
++#define SUMIRE_ENCODED_BYTES 38916869u
++static const uint8_t sumire_encoded_sha[32] = { 0xb8, 0x86, 0xba, 0xa1, 0xdf, 0xb1, 0xa2, 0xb0, 0x22, 0x55, 0xbe, 0xdc, 0xdd, 0x8d, 0x1c, 0xf6, 0x9d, 0x4c, 0x1e, 0x84, 0x73, 0xc6, 0xc3, 0x2d, 0x19, 0x50, 0x90, 0xb1, 0xf7, 0x17, 0x6a, 0x60 };
++static const uint8_t sumire_wire_sha[32] = { 0x94, 0xd0, 0x19, 0xb1, 0x6c, 0xb2, 0xbe, 0xfd, 0xd2, 0x3f, 0x83, 0xb3, 0x51, 0x3b, 0x31, 0x8e, 0xe5, 0x6c, 0x2a, 0xbe, 0x0b, 0xbc, 0x47, 0x54, 0xe6, 0xa3, 0x8a, 0x87, 0xb3, 0xe6, 0x68, 0xb1 };
+ #define SUMIRE_AUDIO_OLD 611u
+ #define SUMIRE_AUDIO_NEW 614u
+ #define SUMIRE_AUDIO_ENTRY 4132u
+ #define SUMIRE_AUDIO_START (20u + SUMIRE_AUDIO_OLD + SUMIRE_AUDIO_NEW)
+-static const uint8_t sumire_audio_sha[32] = { 0x8d, 0x33, 0x9c, 0x74, 0x5f, 0xa7, 0x65, 0x09, 0x63, 0x2d, 0xdb, 0x5c, 0x1a, 0x24, 0x96, 0xad, 0x0d, 0x3f, 0x01, 0xda, 0xee, 0x1f, 0xe5, 0xb0, 0xe1, 0xa1, 0x13, 0x4d, 0x8d, 0x92, 0xfd, 0x86 };
++static const uint8_t sumire_audio_sha[32] = { 0xab, 0xac, 0x6e, 0x2b, 0x12, 0x84, 0x41, 0x4f, 0xd1, 0x3f, 0x8a, 0xd6, 0x4b, 0x5b, 0x06, 0x9b, 0x15, 0xaa, 0x1b, 0xe5, 0xdd, 0x79, 0x72, 0xcf, 0x9d, 0x35, 0x37, 0x79, 0x1e, 0x83, 0xe1, 0x18 };
+ static uint8_t *sumire_audio_data;
+ static unsigned sumire_audio_seen;
+ static unsigned sumire_audio_lab, sumire_audio_file_read;
+@@ -1879,7 +1881,7 @@
+     unsigned lo = 0, hi = SUMIRE_AUDIO_COUNT;
+     /* Exact extents verified on the unmounted development clone. A
+      * read is not proof of a successful HAL factory or Initialize call. */
+-    if (offset < 6125342720ULL + 71744u && end > 6125342720ULL && !sumire_audio_file_read++)
++    if (offset < 6125342720ULL + 70240u && end > 6125342720ULL && !sumire_audio_file_read++)
+         printf("Sumire audio: OP2NullAudio extent read\n");
+     /* Page reads can include readahead. Only the process reports prove execution. */
+     static const uint32_t lab_block[]={1495511u,1495493u,676047u,575171u};
+@@ -1954,6 +1956,38 @@
+ s68_zfree(voidpf ctx, voidpf p)
+ {
+     (void)ctx; (void)p;
++}
++/* v69. Таблица в конце потока, без невыравненных чтений. Допускаются
++ * только обратные ссылки на 2 КиБ буквальных данных в этом же профиле.
++ * Полные хеши проверяются до и после восстановления. */
++_Static_assert(SUMIRE_ENCODED_BYTES==SUMIRE_AUDIO_BYTES+SUMIRE_AUDIO_COUNT*4u,
++    "invalid reference table");
++_Static_assert(SUMIRE_AUDIO_BYTES==SUMIRE_AUDIO_START+SUMIRE_AUDIO_COUNT*SUMIRE_AUDIO_ENTRY &&
++    SUMIRE_AUDIO_ENTRY==36u+4096u && SUMIRE_AUDIO_COUNT*2u<65536u, "invalid record");
++static unsigned
++s69_ref(const uint8_t *table, unsigned index)
++{
++    return (unsigned)table[2*index] | ((unsigned)table[2*index+1]<<8);
++}
++static uint8_t *
++s69_fragment(uint8_t *data, unsigned index)
++{
++    return data+SUMIRE_AUDIO_START+SUMIRE_AUDIO_ENTRY*(index/2)+36+2048*(index&1);
++}
++static int
++s69_restore(uint8_t *data)
++{
++    static const uint8_t zero[2048];
++    uint8_t *table=data+SUMIRE_AUDIO_BYTES;
++    for (unsigned i=0;i<2*SUMIRE_AUDIO_COUNT;++i) {
++        unsigned ref=s69_ref(table,i);
++        if (!ref) continue;
++        uint8_t *dst=s69_fragment(data,i);
++        if (ref>i || s69_ref(table,ref-1) || memcmp(dst,zero,sizeof zero)) return EINVAL;
++        memcpy(dst,s69_fragment(data,ref-1),sizeof zero);
++    }
++    memset(table,0,SUMIRE_ENCODED_BYTES-SUMIRE_AUDIO_BYTES);
++    return 0;
+ }
+ static int
+ s68_unpack(uint8_t *arena, uint8_t *out, uint8_t *in, unsigned bytes)
+@@ -1968,16 +2002,18 @@
+     stream.next_in=in;
+     stream.avail_in=bytes;
+     stream.next_out=out;
+-    stream.avail_out=SUMIRE_AUDIO_BYTES;
++    stream.avail_out=SUMIRE_ENCODED_BYTES;
+     int err=EINVAL;
+     if (inflateInit(&stream)==Z_OK) {
+         int rc=inflate(&stream,Z_FINISH);
+         if (rc==Z_STREAM_END && !stream.avail_in && !stream.avail_out &&
+-            stream.total_in==bytes && stream.total_out==SUMIRE_AUDIO_BYTES) err=0;
++            stream.total_in==bytes && stream.total_out==SUMIRE_ENCODED_BYTES) err=0;
+         if (inflateEnd(&stream)!=Z_OK) err=EINVAL;
+     }
+     memset(arena,0,SUMIRE_Z_ARENA);
+     if (err) return err;
++    if (!sumire_audio_matches(out,SUMIRE_ENCODED_BYTES,sumire_encoded_sha) ||
++        s69_restore(out)) return EINVAL;
+     return sumire_audio_prepare(out,SUMIRE_AUDIO_BYTES);
+ }
+ 
+@@ -2029,7 +2065,7 @@
+     vm_size_t maps=SUMIRE_RC_PAGES*(sizeof(uint16_t)+sizeof(uint8_t));
+     vm_size_t pool=SUMIRE_RC_INITIAL*SUMIRE_RC_PAGE;
+     vm_offset_t base=0;
+-    vm_size_t allocationSize=round_page(maps+pool+(trial ? SUMIRE_AUDIO_BYTES : 0));
++    vm_size_t allocationSize=round_page(maps+pool+(trial ? SUMIRE_ENCODED_BYTES : 0));
+     if (kmem_alloc_flags(kernel_map,&base,allocationSize,
+         VM_KERN_MEMORY_BSD,KMA_NOPAGEWAIT | KMA_ZERO)!=KERN_SUCCESS) {
+         printf("Sumire volatile: allocation failed, refusing mount\n");
+@@ -2049,7 +2085,7 @@
+     sumire_rc_limit=trial ? SUMIRE_RC_SLOTS : SUMIRE_RC_CONTROL_SLOTS;
+     if (trial) {
+         printf("Sumire zlib packed=%u expanded=%u\n",length,SUMIRE_AUDIO_BYTES);
+-        printf("Sumire v68: scratch 16 MiB, limit 192 MiB in RAM\n");
++        printf("Sumire v69: scratch 16 MiB, limit 192 MiB in RAM\n");
+     }
+     sumire_rc_index = (uint16_t *)base;
+     sumire_rc_valid = (uint8_t *)(sumire_rc_index + SUMIRE_RC_PAGES);
+@@ -2764,9 +2800,17 @@
+         if (!strcmp(name, "Preferences")) sumire_ui_services |= 128;
+         if (!strcmp(name, "MobileSlideShow")) sumire_ui_services |= 256;
+         if (!strcmp(name, "tccd")) sumire_ui_services |= 512;
++        if (!strcmp(name, "contactsd")) sumire_ui_services |= 1024;
++        if (!strcmp(name, "dataaccessd")) sumire_ui_services |= 2048;
++        if (!strcmp(name, "accountsd")) sumire_ui_services |= 4096;
++        if (!strcmp(name, "Contacts")) sumire_ui_services |= 8192;
++        if (!strcmp(name, "Reminders")) sumire_ui_services |= 16384;
++        if (!strcmp(name, "medialibraryd")) sumire_ui_services |= 32768;
+         if (!strcmp(name, "SpringBoard") || !strcmp(name, "backboardd") ||
+             !strcmp(name, "searchd") || !strcmp(name, "kbd") || !strcmp(name, "Preferences") ||
+             !strcmp(name, "MobileSlideShow") ||
++            (sumire_audio_lab_enabled() && (!strcmp(name, "Contacts") ||
++             !strcmp(name, "Reminders") || !strcmp(name, "AppleTV"))) ||
+             (!strcmp(name, "mediaserverd") &&
+              __atomic_load_n(&sumire_audio_key_at, __ATOMIC_ACQUIRE) != 0)) {
+             task_t target = proc_task(process);
+@@ -2815,6 +2859,11 @@
+         printf("Sumire photostate id=%u photos=%u settings=%u assetsd=%u tccd=%u\n",id,
+             !!(sumire_ui_services & 256), !!(sumire_ui_services & 128),
+             !!(sumire_ui_services & 32), !!(sumire_ui_services & 512));
++    if (sumire_short_samples && sumire_audio_lab_enabled())
++        printf("Sumire apps id=%u contacts=%u reminders=%u contactsd=%u dataaccessd=%u accountsd=%u medialibraryd=%u\n",id,
++            !!(sumire_ui_services & 8192), !!(sumire_ui_services & 16384),
++            !!(sumire_ui_services & 1024), !!(sumire_ui_services & 2048),
++            !!(sumire_ui_services & 4096), !!(sumire_ui_services & 32768));
+     printf("Sumire UI stacks end %u tick=%llu\n", id, mach_absolute_time());
+ }
+ 

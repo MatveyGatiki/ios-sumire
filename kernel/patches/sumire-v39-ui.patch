@@ -1,0 +1,1167 @@
+--- a/osfmk/arm64/op2_snapshot.c
++++ b/osfmk/arm64/op2_snapshot.c
+@@ -463,7 +463,7 @@
+ static void
+ op2_thermal_thread(__unused void *param, __unused wait_result_t wr)
+ {
+-	uint32_t hot = 80, crit = 95;   /* stock msm_thermal starts limiting the A53s at 60 C; 82/95 (2026-11-15) ran at 88 C */
++	uint32_t hot = 70, crit = 90;   /* stock msm_thermal starts limiting the A53s at 60 C; 82/95 (2026-11-15) ran at 88 C */
+ 	PE_parse_boot_argn("op2_thot", &hot, sizeof(hot));
+ 	PE_parse_boot_argn("op2_tcrit", &crit, sizeof(crit));
+ 	op2_tsens = (volatile uint32_t *)ml_io_map(0xfc4a8000, 0x2000);
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -608,6 +608,57 @@
+ #include <mach/arm/thread_status.h>
+ #include <vm/vm_map.h>
+ #include <vm/vm_shared_region.h>
++#include <kern/clock.h>
++
++/* Low volume UI sampler. Take the first thread only, with a per-call
++ * register snapshot. Do not touch the static full-dump scratch space. */
++void sumire_ui_first_thread(task_t task, const char *name, int pid);
++void
++sumire_ui_first_thread(task_t task, const char *name, int pid)
++{
++	uint64_t pc = 0, lr = 0, fp = 0, tid = 0;
++	thread_t th;
++	task_lock(task);
++	queue_iterate(&task->threads, th, thread_t, task_threads) {
++		arm_saved_state_t *ss = find_user_regs(th);
++		if (ss && is_saved_state64(ss)) {
++			tid = thread_tid(th);
++			pc = get_saved_state_pc(ss);
++			lr = get_saved_state_lr(ss);
++			fp = get_saved_state_fp(ss);
++		}
++		break;
++	}
++	if (!tid) {
++		task_unlock(task);
++		return;
++	}
++	vm_map_t map = get_task_map(task);
++	vm_map_reference(map);
++	task_unlock(task);
++	vm_shared_region_t region = vm_shared_region_get(task);
++	uint32_t slide = region ? vm_shared_region_get_slide(region) : 0;
++	if (region)
++		vm_shared_region_deallocate(region);
++	char line[400];
++	int n = snprintf(line, sizeof(line),
++	    "Sumire stack %s t0 tid=%llu pc=%llx lr=%llx bt:", name, tid, pc, lr);
++	uint64_t start = mach_absolute_time();
++	for (unsigned depth = 0; depth < 16 && fp && !(fp & 7u); depth++) {
++		uint64_t frame[2];
++		if (n < 0 || (unsigned)n + 18 >= sizeof(line) ||
++		    mach_absolute_time() - start > 38400 ||
++		    vm_map_read_user(map, fp, frame, sizeof(frame)) != KERN_SUCCESS)
++			break;
++		n += snprintf(line + n, sizeof(line) - n, " %llx", frame[1]);
++		if (frame[0] <= fp || frame[0] - fp > 1024 * 1024)
++			break;
++		fp = frame[0];
++	}
++	vm_map_deallocate(map);
++	printf("Sumire stack %s[%d] slide=%x threads=1\n%s\n", name, pid, slide, line);
++}
++
+ 
+ void sumire_stack_task(task_t task, const char *name, int pid);
+ 
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -313,13 +313,7 @@
+ 	}
+ 
+ 	sdhc_wr32(SDHCI_INT_STATUS, 0xFFFFFFFF);
+-#if defined(ARM64_BOARD_SUMIRE)
+-	uint32_t before[4];
+-	if (opcode == 2) {
+-		for (unsigned i = 0; i < 4; i++)
+-			before[i] = sdhc_rd32(SDHCI_RESPONSE + 4 * i);
+-	}
+-#endif
++
+ #if defined(ARM64_BOARD_SUMIRE)
+ 	if (sumire_emmc_probe_clock) {
+ 		(void)sdhc_rd32(SDHCI_INT_STATUS);
+@@ -345,22 +339,10 @@
+ 		__asm__ volatile("isb");
+ 	}
+ 
+-#if defined(ARM64_BOARD_SUMIRE)
+-	if (opcode == 2) {
+-		const uint32_t response0 = sdhc_rd32(SDHCI_RESPONSE);
+-		const uint32_t response1 = sdhc_rd32(SDHCI_RESPONSE + 4);
+-		const uint32_t response2 = sdhc_rd32(SDHCI_RESPONSE + 8);
+-		const uint32_t response3 = sdhc_rd32(SDHCI_RESPONSE + 12);
+-		printf("Sumire eMMC: CMD2 before=%08x %08x %08x %08x cmd=%04x\n",
+-		    before[0], before[1], before[2], before[3], cmd_val);
+-		printf("Sumire eMMC: CMD2 RESP0..3=%08x %08x %08x %08x\n",
+-		    response0, response1, response2, response3);
+-		printf("Sumire eMMC: CMD2 int=0x%x present=0x%x clock=0x%x\n",
+-		    is, sdhc_rd32(SDHCI_PRESENT_STATE), sdhc_rd16(SDHCI_CLOCK_CONTROL));
+-	}
+-#endif
+-#if defined(ARM64_BOARD_SUMIRE)
+-	if (opcode == 3 || opcode == 7 || opcode == 9 || opcode == 13)
++
++#if defined(ARM64_BOARD_SUMIRE)
++	if (opcode == 3 || opcode == 7 || opcode == 9 ||
++        (opcode == 13 && (!op2_emmc.ready || (is & SDHCI_INT_ERROR))))
+ 		printf("Sumire eMMC: CMD%u flags=%02x int=%08x RSP0=%08x present=%08x mask=%08x\n",
+ 		    opcode, flags, is, sdhc_rd32(SDHCI_RESPONSE), sdhc_rd32(SDHCI_PRESENT_STATE),
+ 		    sdhc_rd32(SDHCI_INT_ENABLE));
+@@ -1242,11 +1224,11 @@
+ 			break;
+ 		__asm__ volatile("isb");
+ 	}
+-	if (is & SDHCI_INT_ERROR) {
+-		sdhc_wr32(SDHCI_INT_STATUS, is);
+-		sdhc_wr8(SDHCI_SOFTWARE_RESET, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+-		op2_emmc_card_abort();
+-		return -4;
++    if ((is & SDHCI_INT_ERROR) || !(is & SDHCI_INT_DATA_END)) {
++        sdhc_wr32(SDHCI_INT_STATUS, is);
++        sdhc_wr8(SDHCI_SOFTWARE_RESET, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
++        op2_emmc_card_abort();
++        return -4;
+ 	}
+ 	sdhc_wr32(SDHCI_INT_STATUS, 0xFFFFFFFF);
+ 	return 0;
+@@ -1494,6 +1476,111 @@
+ 	return rc;
+ }
+ 
++#if defined(ARM64_BOARD_SUMIRE)
++/* One writer under op2_emmc_lock. Never make the framebuffer wait for storage.
++ * Totals sampled across a boundary can differ by a single in-flight request. */
++static uint64_t sumire_read_bytes, sumire_write_bytes, sumire_busy_ticks;
++static uint64_t sumire_queue_ticks, sumire_longest_ticks;
++static unsigned sumire_io_count, sumire_io_errors;
++extern uint32_t op2_cpu_mhz_now;
++extern int op2_temp_max, op2_temp_throttled;
++void sumire_io_window(uint64_t tick, bool report);
++void
++sumire_io_window(uint64_t tick, bool report)
++{
++#define TAKE(x) __atomic_exchange_n(&(x), 0, __ATOMIC_RELAXED)
++	uint64_t rd = TAKE(sumire_read_bytes), wr = TAKE(sumire_write_bytes);
++	uint64_t busy = TAKE(sumire_busy_ticks), queue = TAKE(sumire_queue_ticks);
++	uint64_t peak = TAKE(sumire_longest_ticks);
++	unsigned n = TAKE(sumire_io_count), errors = TAKE(sumire_io_errors);
++#undef TAKE
++	if (report)
++		printf("Sumire IO tick=%llu n=%u rd=%llu wr=%llu busy_us=%llu queue_us=%llu max_us=%llu err=%u mhz=%u temp=%d limit=%d\n",
++		    tick, n, rd, wr, busy * 10 / 192, queue * 10 / 192, peak * 10 / 192, errors,
++		    op2_cpu_mhz_now, op2_temp_max, op2_temp_throttled);
++}
++
++static void
++sumire_record_io(uint64_t queued, uint64_t locked, bool read, uint32_t bytes, int error)
++{
++	uint64_t now = ml_get_timebase();
++	__atomic_fetch_add(&sumire_io_count, 1, __ATOMIC_RELAXED);
++	if (error)
++		__atomic_fetch_add(&sumire_io_errors, 1, __ATOMIC_RELAXED);
++	else
++		__atomic_fetch_add(read ? &sumire_read_bytes : &sumire_write_bytes, bytes, __ATOMIC_RELAXED);
++	__atomic_fetch_add(&sumire_busy_ticks, now - locked, __ATOMIC_RELAXED);
++	__atomic_fetch_add(&sumire_queue_ticks, locked - queued, __ATOMIC_RELAXED);
++	if (now - queued > __atomic_load_n(&sumire_longest_ticks, __ATOMIC_RELAXED))
++		__atomic_store_n(&sumire_longest_ticks, now - queued, __ATOMIC_RELAXED);
++}
++#endif
++
++#if defined(ARM64_BOARD_SUMIRE)
++/* Optional RAM-only OP2Metal experiment. Fixed to one known v27 file extent
++ * (Darwin F_LOG2PHYS_EXT, checked against the raw, read-only base DMG).
++ * No file system metadata, configuration files, or writes are redirected. */
++#include <pexpert/device_tree.h>
++#define SUMIRE_METAL_OFF 6125182976ULL
++#define SUMIRE_METAL_SIZE 143760u
++static uint8_t sumire_metal_ram[SUMIRE_METAL_SIZE] __attribute__((aligned(64)));
++static bool sumire_metal_active;
++static unsigned sumire_metal_hits;
++
++static void
++sumire_metal_read(uint64_t off, uint32_t count, void *buf)
++{
++	if (!sumire_metal_active || !count || off >= SUMIRE_METAL_OFF + SUMIRE_METAL_SIZE)
++		return;
++	uint64_t end = off + count;
++	if (end <= SUMIRE_METAL_OFF)
++		return;
++	uint64_t first = off > SUMIRE_METAL_OFF ? off : SUMIRE_METAL_OFF;
++	if (end > SUMIRE_METAL_OFF + SUMIRE_METAL_SIZE)
++		end = SUMIRE_METAL_OFF + SUMIRE_METAL_SIZE;
++	memcpy((uint8_t *)buf + (first - off), sumire_metal_ram + (first - SUMIRE_METAL_OFF), end - first);
++	if (!sumire_metal_hits++)
++		printf("Sumire metal: first RAM read bytes=%u\n", (unsigned)(end - first));
++}
++
++static void
++sumire_metal_check(const char *partition)
++{
++	DTEntry node = NULL;
++	void *original = NULL, *trial = NULL;
++	unsigned int old_len = 0, new_len = 0;
++	int lab = 0;
++	PE_parse_boot_argn("sumire_stack", &lab, sizeof(lab));
++	if (lab != 4 || op2_emmc_writable || strcmp(partition, "userdata") ||
++	    op2_emmc.nblocks <= (SUMIRE_METAL_OFF + SUMIRE_METAL_SIZE) / EMMC_SECTOR_SIZE ||
++	    op2_emmc.first_block > UINT32_MAX - (SUMIRE_METAL_OFF + SUMIRE_METAL_SIZE) / EMMC_SECTOR_SIZE ||
++	    DTLookupEntry(NULL, "/chosen", &node) != kSuccess ||
++	    DTGetProperty(node, "sumire-metal-trial", &trial, &new_len) != kSuccess) {
++		printf("Sumire metal: stock volume\n");
++		return;
++	}
++	if (DTGetProperty(node, "sumire-metal-v27", &original, &old_len) != kSuccess ||
++	    !original || !trial || old_len != SUMIRE_METAL_SIZE || new_len != SUMIRE_METAL_SIZE ||
++	    memcmp(original, trial, 16) != 0) {
++		printf("Sumire metal: invalid input, keeping stock volume\n");
++		return;
++	}
++	/* No MMIO changes, no write commands. Check every byte before enabling
++	 * the alternative view and copy it before the DT may be reclaimed. */
++	uint32_t lba = (uint32_t)(op2_emmc.first_block + SUMIRE_METAL_OFF / EMMC_SECTOR_SIZE);
++	for (uint32_t pos = 0; pos < old_len; pos += EMMC_SECTOR_SIZE) {
++		if (sdhc_read_single_block(lba++, op2_sector_buf) ||
++		    memcmp((uint8_t *)original + pos, op2_sector_buf, MIN(EMMC_SECTOR_SIZE, old_len - pos))) {
++			printf("Sumire metal: v27 extent mismatch at %u, keeping stock volume\n", pos);
++			return;
++		}
++	}
++	memcpy(sumire_metal_ram, trial, SUMIRE_METAL_SIZE);
++	sumire_metal_active = true;
++	printf("Sumire metal: v27 bytes verified, RAM trial enabled size=%u\n", new_len);
++}
++#endif
++
+ static void op2_emmc_strategy(buf_t bp)
+ {
+ 	int error = 0;
+@@ -1542,8 +1629,14 @@
+ 		goto done;
+ 	}
+ 
+-	if (op2_emmc_lock) lck_mtx_lock(op2_emmc_lock);
+-	for (uint32_t done_bytes = 0; done_bytes < count; done_bytes += EMMC_SECTOR_SIZE) {
++#if defined(ARM64_BOARD_SUMIRE)
++    uint64_t queued = ml_get_timebase();
++#endif
++    if (op2_emmc_lock) lck_mtx_lock(op2_emmc_lock);
++#if defined(ARM64_BOARD_SUMIRE)
++    uint64_t locked = ml_get_timebase();
++#endif
++    for (uint32_t done_bytes = 0; done_bytes < count; done_bytes += EMMC_SECTOR_SIZE) {
+ 		uint64_t lba = first_block + ((off + done_bytes) / EMMC_SECTOR_SIZE);
+ 		uint32_t chunk = MIN(EMMC_SECTOR_SIZE, count - done_bytes);
+ 		if (op2_emmc_multi_ok < 0) {
+@@ -1686,8 +1779,13 @@
+ 		}
+ 		buf_setresid(bp, count - (done_bytes + chunk));
+ 	}
+-	if (op2_emmc_lock) lck_mtx_unlock(op2_emmc_lock);
+-	buf_unmap(bp);
++#if defined(ARM64_BOARD_SUMIRE)
++    if (!error && minor(dev) == 0 && !op2_emmc_writable && (buf_flags(bp) & B_READ))
++        sumire_metal_read(off, count, vaddr);
++    sumire_record_io(queued, locked, (buf_flags(bp) & B_READ) != 0, count, error);
++#endif
++    if (op2_emmc_lock) lck_mtx_unlock(op2_emmc_lock);
++    buf_unmap(bp);
+ 
+ done:
+ 	if (error) {
+@@ -1850,6 +1948,108 @@
+ }
+ #endif
+ 
++#if defined(ARM64_BOARD_SUMIRE)
++/* The Xperia probe selects the card in single-bit SDR, unlike the LK handoff.
++ * CMD6 changes only volatile EXT_CSD[183] (BUS_WIDTH), with clock, voltage,
++ * partition and timing left alone. Run once before publishing either volume. */
++static int
++sumire_set_width(unsigned width)
++{
++	const uint16_t r1 = SDHCI_CMD_INDEX_CHECK | SDHCI_CMD_CRC_CHECK | SDHCI_CMD_RESP_SHORT;
++	const uint32_t bad = 0xfdffe088u; /* R1 errors including SWITCH_ERROR */
++	const uint8_t mask = SDHCI_CTRL_4BITBUS | SDHCI_CTRL_8BITBUS;
++	const uint8_t bits = width == 8 ? SDHCI_CTRL_8BITBUS : 0;
++	const uint32_t value = width == 8 ? 2u : 0u;
++	uint32_t status = 0;
++	if ((width != 1 && width != 8) || op2_emmc_dat0_wait() != 0)
++		return EIO;
++	sdhc_wr16(SDHCI_TRANSFER_MODE, 0);
++	int rc = sdhc_send_cmd(6, (3u << 24) | (183u << 16) | (value << 8),
++	    (r1 & ~3u) | SDHCI_CMD_RESP_SHORT_BUSY, &status);
++	if (rc || (status & bad) || op2_emmc_dat0_wait() != 0)
++		return EIO;
++	/* The status response uses CMD, independently of the data bus width. */
++	for (unsigned i = 0; i < 40; ++i) {
++		if (sdhc_send_cmd(13, 1u << 16, r1, &status) || (status & bad))
++			return EIO;
++		if ((status & 0x1f00u) == 0x0900u) {
++			uint8_t control = sdhc_rd8(SDHCI_HOST_CONTROL);
++			sdhc_wr8(SDHCI_HOST_CONTROL, (uint8_t)((control & ~mask) | bits));
++			__asm__ volatile("dsb sy" ::: "memory");
++			delay(100);
++			return (sdhc_rd8(SDHCI_HOST_CONTROL) & mask) == bits ? 0 : EIO;
++		}
++		delay(1000);
++	}
++	return ETIMEDOUT;
++}
++
++enum { SUMIRE_PROBE_BLOCKS = 128, SUMIRE_PROBE_LEN = 128 * EMMC_SECTOR_SIZE };
++static const uint32_t sumire_read_offsets[] = { 0, 2048, 16384, 131072 };
++#define SUMIRE_PROBE_RUNS (sizeof(sumire_read_offsets) / sizeof(sumire_read_offsets[0]))
++static uint8_t sumire_reference[SUMIRE_PROBE_RUNS][SUMIRE_PROBE_LEN] __attribute__((aligned(64)));
++static uint8_t sumire_testbuf[SUMIRE_PROBE_LEN] __attribute__((aligned(64)));
++
++static int
++sumire_compare_reads(unsigned width, bool reference)
++{
++	uint64_t t0 = ml_get_timebase();
++	for (unsigned i = 0; i < SUMIRE_PROBE_RUNS; ++i) {
++		uint32_t lba = (uint32_t)op2_emmc.first_block + sumire_read_offsets[i];
++		uint8_t *buf = reference ? sumire_reference[i] : sumire_testbuf;
++		if (!reference)
++			memset(buf, 0xa5, SUMIRE_PROBE_LEN);
++		if (sdhc_read_multi_block(lba, buf, SUMIRE_PROBE_BLOCKS) != 0)
++			return EIO;
++		if (!reference && memcmp(buf, sumire_reference[i], SUMIRE_PROBE_LEN) != 0)
++			return EIO;
++	}
++	uint64_t dt = ml_get_timebase() - t0;
++	printf("Sumire bus: width=%u bytes=%u us=%llu hc=%02x reference=%d\n", width,
++	    (unsigned)(SUMIRE_PROBE_RUNS * SUMIRE_PROBE_LEN), dt * 10 / 192,
++	    sdhc_rd8(SDHCI_HOST_CONTROL), reference);
++	/* Check CMD17 independently of CMD18, including the HFS+ header. */
++	for (unsigned i = 0; i < SUMIRE_PROBE_RUNS; ++i) {
++		uint32_t lba = (uint32_t)op2_emmc.first_block + sumire_read_offsets[i] + 2;
++		if (sdhc_read_single_block(lba, sumire_testbuf) ||
++		    memcmp(sumire_testbuf, sumire_reference[i] + 2 * EMMC_SECTOR_SIZE, EMMC_SECTOR_SIZE))
++			return EIO;
++	}
++	return 0;
++}
++
++static int
++sumire_probe_width(const char *partition)
++{
++	int width = 1;
++	PE_parse_boot_argn("sumire_bus", &width, sizeof(width));
++	if (width != 8 || !sumire_emmc_probe_clock || strcmp(partition, "userdata") ||
++	    op2_emmc_writable || op2_emmc.nblocks < 131072 + SUMIRE_PROBE_BLOCKS ||
++	    op2_emmc.first_block > UINT32_MAX - 131072 - SUMIRE_PROBE_BLOCKS ||
++	    (sdhc_rd8(SDHCI_HOST_CONTROL) & (SDHCI_CTRL_4BITBUS | SDHCI_CTRL_8BITBUS)))
++		return 0;
++	/* Read a non-constant data set on the stock path before changing anything. */
++	if (sumire_compare_reads(1, true) ||
++	    sumire_reference[0][1024] != 'H' ||
++	    (sumire_reference[0][1025] != '+' && sumire_reference[0][1025] != 'X')) {
++		printf("Sumire bus: no verified HFS baseline, keeping original width\n");
++		return 0;
++	}
++	int rc = sumire_set_width(8);
++	if (!rc && !sumire_compare_reads(8, false) && !sumire_compare_reads(8, false)) {
++		printf("Sumire bus: verified 8-bit SDR, CMD17+CMD18, 20 MHz PIO\n");
++		return 0;
++	}
++	printf("Sumire bus: wide test failed switch=%d, restoring 1-bit\n", rc);
++	if (sumire_set_width(1) || sumire_compare_reads(1, false)) {
++		printf("Sumire bus: restore unverified, refusing to mount\n");
++		return EIO;
++	}
++	printf("Sumire bus: verified fallback to 1-bit\n");
++	return 0;
++}
++#endif
++
+ static int op2_emmc_init(void)
+ {
+ 	char want[64] = "userdata";
+@@ -1894,7 +2094,12 @@
+ 		error = op2_emmc_find_partition(want);
+ #if defined(ARM64_BOARD_SUMIRE)
+ 		if (error == 0) {
+-			sumire_emmc_probe_var(want);
++            error = sumire_probe_width(want);
++            if (!error)
++            {
++                sumire_metal_check(want);
++                sumire_emmc_probe_var(want);
++            }
+ 		}
+ #endif
+ 	}
+@@ -1979,7 +2184,9 @@
+ void sumire_stack_start(void);
+ int sumire_service_trace;
+ static thread_call_t sumire_stall_call;
+-static unsigned sumire_stall_sequence;
++static unsigned sumire_stall_sequence, sumire_ui_services;
++static bool sumire_short_samples;
++extern void sumire_ui_first_thread(task_t task, const char *name, int pid);
+ static thread_call_t sumire_volume_call;
+ static uint64_t sumire_volume_start;
+ static unsigned sumire_volume_step;
+@@ -1994,7 +2201,21 @@
+ 	char name[32];
+ 	int pid = proc_pid(process);
+ 	proc_name(pid, name, sizeof(name));
+-	if (context == &sumire_stall_sequence && strcmp(name, "backboardd") && strcmp(name, "SpringBoard")) return PROC_RETURNED;
++    if (context == &sumire_stall_sequence && sumire_short_samples) {
++        if (!strcmp(name, "mediaserverd")) sumire_ui_services |= 1;
++        if (!strcmp(name, "mediaremoted")) sumire_ui_services |= 2;
++        if (!strcmp(name, "audiomxd")) sumire_ui_services |= 4;
++        if (!strcmp(name, "searchd")) sumire_ui_services |= 8;
++        if (!strcmp(name, "kbd")) sumire_ui_services |= 16;
++        if (!strcmp(name, "SpringBoard") || !strcmp(name, "backboardd") ||
++            !strcmp(name, "searchd") || !strcmp(name, "kbd")) {
++            task_t target = proc_task(process);
++            if (target != TASK_NULL)
++                sumire_ui_first_thread(target, name, pid);
++        }
++        return PROC_RETURNED;
++    }
++    if (context == &sumire_stall_sequence && strcmp(name, "backboardd") && strcmp(name, "SpringBoard")) return PROC_RETURNED;
+ 	if (context && strcmp(name, "SpringBoard") && strcmp(name, "backboardd") &&
+         strcmp(name, "Preferences") &&
+         (context != &sumire_volume_step || (strcmp(name, "mediaserverd") &&
+@@ -2021,7 +2242,12 @@
+     unsigned id = ++sumire_stall_sequence;
+     uint64_t start = mach_absolute_time();
+     printf("Sumire UI stacks begin %u tick=%llu\n", id, start);
++    sumire_ui_services = 0;
+     proc_iterate(PROC_ALLPROCLIST, sumire_stack_sample, &sumire_stall_sequence, NULL, NULL);
++    if (sumire_short_samples)
++        printf("Sumire services id=%u mediaserverd=%u mediaremoted=%u audiomxd=%u searchd=%u kbd=%u\n",
++            id, !!(sumire_ui_services & 1), !!(sumire_ui_services & 2), !!(sumire_ui_services & 4),
++            !!(sumire_ui_services & 8), !!(sumire_ui_services & 16));
+     printf("Sumire UI stacks end %u tick=%llu\n", id, mach_absolute_time());
+ }
+ 
+@@ -2102,7 +2328,8 @@
+         if (call) thread_call_enter(call);
+         printf("Sumire volume sampler ready=%d\n", call != NULL);
+     }
+-    if (enabled == 2) {
++    if (enabled == 2 || enabled == 4) {
++        sumire_short_samples = (enabled == 4);
+         thread_call_t call = thread_call_allocate_with_options(sumire_ui_stall_sample,
+             NULL, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
+         __atomic_store_n(&sumire_stall_call, call, __ATOMIC_RELEASE);
+--- a/bsd/dev/op2_usb.c
++++ b/bsd/dev/op2_usb.c
+@@ -214,11 +214,36 @@
+ static struct winsize tty_winsize = { 24, 80, 0, 0 };
+ static int tty_fg_logged;            /* one live fg line per open */
+ 
++#if defined(ARM64_BOARD_SUMIRE)
++/* Only when no terminal owns the port and sumire_stack=4 is requested.
++ * Accept five fixed, newline-free tags. Never forward a diagnostic tag
++ * to the tty or interpret the payload as a command line. */
++extern void sumire_ui_mode(unsigned command);
++static int sumire_tags;
++static void
++sumire_ui_byte(uint8_t c)
++{
++	static const char prefix[] = "@Z39";
++	static unsigned pos;
++	if (pos < sizeof(prefix) - 1) {
++		pos = c == (uint8_t)prefix[pos] ? pos + 1 : (c == '@' ? 1 : 0);
++		return;
++	}
++	pos = c == '@' ? 1 : 0;
++	if (c == 'A' || c == 'B' || c == 'M' || c == 'Q' || c == 'S')
++		sumire_ui_mode(c);
++}
++#endif
++
+ static void
+ in_byte(uint8_t c)
+ {
+-	if (!shell_open && shell_pid <= 0)
+-		return;
++    if (!shell_open && shell_pid <= 0) {
++#if defined(ARM64_BOARD_SUMIRE)
++        if (sumire_tags == 4) sumire_ui_byte(c);
++#endif
++        return;
++    }
+ 	if (c == '\r' || c == '\n') {
+ 		ring_puts("\r\n");
+ 		for (uint32_t i = 0; i < line_len; i++)
+@@ -1319,7 +1344,10 @@
+ op2_usb_start(void)
+ {
+ 	uint32_t en = 1;
+-	PE_parse_boot_argn("op2usb", &en, sizeof(en));
++    PE_parse_boot_argn("op2usb", &en, sizeof(en));
++#if defined(ARM64_BOARD_SUMIRE)
++    PE_parse_boot_argn("sumire_stack", &sumire_tags, sizeof(sumire_tags));
++#endif
+ 	if (!en)
+ 		return;
+ 	U = (volatile uint32_t *)ml_io_map(0xf9200000, 0x100000);
+--- a/iokit/Kernel/arm/OP2Digitizer.cpp
++++ b/iokit/Kernel/arm/OP2Digitizer.cpp
+@@ -400,14 +400,11 @@
+ }
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
+-extern "C" void sumire_fb_note_input(void);
++extern "C" void sumire_fb_note_input(unsigned key, bool down, uint64_t stamp);
+ #endif
+ extern "C" void
+ op2_digitizer_post(uint32_t touchDown, uint32_t x_fp16, uint32_t y_fp16, uint32_t z_raw)
+ {
+-#if defined(ARM64_BOARD_SUMIRE)
+-    sumire_fb_note_input();
+-#endif
+ 	if (gOP2Digitizer != NULL) {
+ 		gOP2Digitizer->postDigitizerEvent(touchDown, x_fp16, y_fp16, z_raw, true);
+ 	}
+@@ -474,8 +471,11 @@
+ 	bool ok = fQueue->enqueue(&pkt, sizeof(pkt));
+ 	IOLockUnlock(fLock);
+ 
+-	if (ok) {
+-		if (!quiet) {
++    if (ok) {
++#if defined(ARM64_BOARD_SUMIRE)
++        if (quiet) sumire_fb_note_input(0, touchDown != 0, pkt.hdr.timestamp);
++#endif
++        if (!quiet) {
+ 			IOLog("OP2 Digitizer: posted %s at (%d%%, %d%%) [sender 0x%llx]\n",
+ 			    touchDown ? "TOUCH_DOWN" : "TOUCH_UP",
+ 			    (x_fp16 * 100) >> 16, (y_fp16 * 100) >> 16, fSenderID);
+@@ -1204,7 +1204,10 @@
+ 	IOLockUnlock(fLock);
+ 
+ 	if (ok) {
+-		IOLog("OP2 Buttons: posted key 0x%x %s [sender 0x%llx] kbd32\n",
++#if defined(ARM64_BOARD_SUMIRE)
++        sumire_fb_note_input(usage, down != 0, pkt.hdr.timestamp);
++#endif
++        IOLog("OP2 Buttons: posted key 0x%x %s [sender 0x%llx] kbd32\n",
+ 		    usage, down ? "DOWN" : "UP", fSenderID);
+ 	} else {
+ 		IOLog("OP2 Buttons: queue full, key event dropped\n");
+--- a/iokit/Kernel/arm/OP2Battery.cpp
++++ b/iokit/Kernel/arm/OP2Battery.cpp
+@@ -79,7 +79,8 @@
+ extern "C" void op2_home_button_post(uint32_t down);
+ extern "C" bool sumire_power_button_post(bool down);
+ extern "C" bool sumire_volume_button_post(bool increase, bool down);
+-extern "C" bool op2_fb_is_power_off(void);
++#include <kern/clock.h>
++extern "C" bool sumire_panel_dark(void);
+ 
+ extern "C" bool sumire_touch_read_rails(uint8_t *l22, uint8_t *s4);
+ 
+@@ -617,7 +618,7 @@
+             if (spmiRead(3, 0xd846, &observed, 1) && ((observed ^ wanted) & 0x80) == 0) {
+                 fPanelLightDisabled = off;
+                 fPanelVerify = false;
+-                IOLog("Sumire WLED: %s readback=%02x\n", off ? "off" : "on", observed);
++                IOLog("Sumire WLED: %s readback=%02x tick=%llu\n", off ? "off" : "on", observed, mach_absolute_time());
+                 return;
+             }
+         }
+@@ -776,7 +777,7 @@
+         }
+     }
+     self->pollPowerButton();
+-    self->updatePanelLight(op2_fb_is_power_off());
++    self->updatePanelLight(sumire_panel_dark());
+     uint8_t focus = 0, status = 0;
+     bool focusOk = self->spmiRead(0, 0xc408, &focus, 1);
+     bool snapOk = self->spmiRead(0, 0xc308, &status, 1);
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -257,6 +257,12 @@
+     bool fVolumeTouch, fVolumeFrame;
+     uint64_t fGestureLastInput, fGestureStart, fGesturePresents, fGestureKicks;
+     unsigned fGestureEvents, fGestureSwaps;
++    bool fLab, fFingerDown, fFirstSwap, fFirstKick, fNeedBlank;
++    bool fGoodBottom, fShortHold;
++    uint32_t fAction, fActionSwap, fFlipSwap, fMerged, fHeld, fReplaced, fThin;
++    uint64_t fActionAt, fActionLast, fNextSample, fLastSample;
++    uint64_t fWakeAt, fLightAt, fHoldUntil;
++    void noteKick(uint32_t swapID);
+     bool          fDirty;
+ 	uint32_t      fFlushTicks;      /* vsync ticks between panel copies */
+ 	bool          fPowerOff;        /* RequestPowerChange(0) */
+@@ -812,7 +818,11 @@
+ 	fFlushTicks = (hz == 0 || hz >= 60) ? 1 : 60 / hz;
+ 	int cui = 1;
+ 	PE_parse_boot_argn("op2fb_client_ui", &cui, sizeof(cui));
+-	fClientUI = (cui != 0);
++    fClientUI = (cui != 0) && !op2_gpu_renders();
++    int stackMode = 0;
++    PE_parse_boot_argn("sumire_stack", &stackMode, sizeof(stackMode));
++    fLab = (stackMode == 4);
++    if (fLab) IOLog("Sumire v39: display lab, B filter=1 samples=1\n");
+ 	fVsync->setTimeoutUS(OP2_FB_VSYNC_US);
+ 
+ 	IOLog("OP2 FB: fPixels=0x%lx fPhys=0x%llx %ux%u stride=%u\n",
+@@ -978,20 +988,98 @@
+     IOLockUnlock(fb->fLock);
+ }
+ #endif
+-extern "C" void sumire_fb_note_input(void);
+-void sumire_fb_note_input(void)
++#if defined(ARM64_BOARD_SUMIRE)
++extern "C" void sumire_io_window(uint64_t tick, bool report);
++#endif
++/* Commands can change only timing of a suspect frame or the sampler.
++ * No input injection, no arbitrary arguments, no new device node. */
++static unsigned sumire_filter = 1, sumire_samples = 1;
++extern "C" void sumire_ui_mode(unsigned command);
++void sumire_ui_mode(unsigned command)
++{
++    AppleCLCD *fb = op2_fb_instance;
++    if (!fb || !fb->fLab) return;
++    switch (command) {
++    case 'A': __atomic_store_n(&sumire_filter, 0, __ATOMIC_RELAXED); break;
++    case 'B': __atomic_store_n(&sumire_filter, 1, __ATOMIC_RELAXED); break;
++    case 'Q': __atomic_store_n(&sumire_samples, 0, __ATOMIC_RELAXED); break;
++    case 'S': __atomic_store_n(&sumire_samples, 1, __ATOMIC_RELAXED); break;
++    case 'M': break;
++    default: return;
++    }
++    IOLog("Sumire UI mark=%c tick=%llu filter=%u samples=%u\n", (int)command, mach_absolute_time(),
++        __atomic_load_n(&sumire_filter, __ATOMIC_RELAXED), __atomic_load_n(&sumire_samples, __ATOMIC_RELAXED));
++}
++
++extern "C" void sumire_fb_note_input(unsigned key, bool down, uint64_t stamp);
++void sumire_fb_note_input(unsigned key, bool down, uint64_t stamp)
+ {
+     AppleCLCD *fb = op2_fb_instance;
+     if (!fb || !fb->fLock) return;
+     IOLockLock(fb->fLock);
+-    fb->fGestureLastInput = mach_absolute_time();
+-    if (fb->fVolumeWindowStart && !fb->fVolumeTouch) {
+-        fb->fVolumeTouch = true;
+-        IOLog("Sumire volume touch start=%llu age_ms=%llu\n", fb->fVolumeWindowStart,
+-            (fb->fGestureLastInput - fb->fVolumeWindowStart) / 19200);
++    if (!key) {
++        if (!fb->fGestureLastInput) fb->fLastSubmission = 0;
++        fb->fGestureLastInput = stamp;
++        if (fb->fVolumeWindowStart && !fb->fVolumeTouch && stamp >= fb->fVolumeWindowStart) {
++            fb->fVolumeTouch = true;
++            IOLog("Sumire volume touch start=%llu age_ms=%llu\n", fb->fVolumeWindowStart,
++                (stamp - fb->fVolumeWindowStart) / 19200);
++        }
++        ++fb->fGestureEvents;
+     }
+-    ++fb->fGestureEvents;
++    bool edge = key || down != fb->fFingerDown;
++    if (!key) fb->fFingerDown = down;
++    bool lab = fb->fLab;
++    if (lab && down && edge) {
++        ++fb->fAction;
++        fb->fActionAt = stamp;
++        fb->fFirstSwap = fb->fFirstKick = false;
++        fb->fNextSample = stamp + 300 * 19200ULL;
++    }
++    if (lab) fb->fActionLast = stamp;
++    unsigned seq = fb->fAction;
++    bool off = fb->fPowerOff;
+     IOLockUnlock(fb->fLock);
++    if (lab && edge)
++        IOLog("Sumire event id=%u key=%x down=%u tick=%llu off=%u\n",
++            seq, key, unsigned(down), stamp, unsigned(off));
++}
++
++/* Only kicks of real post-input swaps count. An old early copy, blank
++ * transfer, console repaint or coalesced swap is not a new response. */
++void AppleCLCD::noteKick(uint32_t id)
++{
++    uint64_t now = mach_absolute_time();
++    IOLockLock(fLock);
++    bool first = fLab && !fPowerOff && fFirstSwap && !fFirstKick &&
++        (int32_t)(id - fActionSwap) >= 0 && now >= fActionAt;
++    if (first) fFirstKick = true;
++    unsigned seq = fAction;
++    uint64_t start = fActionAt;
++    uint64_t wake = 0;
++    if (!fPowerOff && !fNeedBlank && fWakeAt && now >= fWakeAt) {
++        wake = fWakeAt;
++        fWakeAt = 0;
++        fLightAt = now + 18 * 19200ULL;
++    }
++    IOLockUnlock(fLock);
++    if (first)
++        IOLog("Sumire kick id=%u swap=%u tick=%llu dt_us=%llu\n", seq, id, now, (now - start) * 10 / 192);
++    if (wake)
++        IOLog("Sumire wake first kick tick=%llu age_ms=%llu\n", now, (now - wake) / 19200);
++}
++
++/* Keep logical wake separate from the WLED. A blank back buffer is
++ * transferred at sleep, so a slow first wake frame cannot expose old UI. */
++extern "C" bool sumire_panel_dark(void);
++bool sumire_panel_dark(void)
++{
++    AppleCLCD *fb = op2_fb_instance;
++    if (!fb || !fb->fLock) return false;
++    IOLockLock(fb->fLock);
++    bool dark = fb->fPowerOff || fb->fNeedBlank || mach_absolute_time() < fb->fLightAt;
++    IOLockUnlock(fb->fLock);
++    return dark;
+ }
+ 
+ void
+@@ -1055,7 +1143,8 @@
+ 		    (IOMobileFramebufferUserClient *)fb->fClients->getObject(i);
+ 		client->notify(OP2_FB_NOTIFY_VSYNC, values, 6);
+ 	}
+-	bool flush = fb->fDirty && (count % fb->fFlushTicks) == 0;
++	bool flush = fb->fNeedBlank || (fb->fDirty && (count % fb->fFlushTicks) == 0);
++    bool started = false;
+     // The framebuffer workloop owns the present/kick counters. Count each interval
+     // in actual timer ticks; keep three seconds of tail for delayed submissions.
+     constexpr uint64_t second = 19200000;
+@@ -1069,6 +1158,7 @@
+     }
+     if (fb->fGestureLastInput) {
+         if (!fb->fGestureStart) {
++            started = true;
+             fb->fGestureStart = now;
+             fb->fGesturePresents = op2_fb_present_count;
+             fb->fGestureKicks = op2_fb_kick_count;
+@@ -1097,14 +1187,39 @@
+                 fb->fLastSubmission = fb->fGestureStart = fb->fGestureLastInput = 0;
+         }
+     }
+-	IOLockUnlock(fb->fLock);
+-	sender->setTimeoutUS(OP2_FB_VSYNC_US);
+-    #if defined(ARM64_BOARD_SUMIRE)
++    // Sample a gap during recent input, even if an earlier swap landed in
++    // the same one-second interval. A quiet screen is not itself a stall.
++    bool probe = false;
++    unsigned action = fb->fAction;
++    uint64_t since = fb->fLastSubmission > fb->fActionAt ? fb->fLastSubmission : fb->fActionAt;
++    if (fb->fLab && !displayOff && fb->fActionAt && now >= fb->fActionLast &&
++        now - fb->fActionLast <= 3 * second && now >= fb->fNextSample &&
++        now >= since && now - since >= 300 * 19200ULL && now >= fb->fLastSample + 450 * 19200ULL &&
++        __atomic_load_n(&sumire_samples, __ATOMIC_RELAXED)) {
++        fb->fLastSample = now;
++        fb->fNextSample = now + (now - since < second ? 550 : 950) * 19200ULL;
++        probe = true;
++    }
++    unsigned merged = fb->fMerged;
++    if (elapsed) fb->fMerged = 0;
++    IOLockUnlock(fb->fLock);
++    sender->setTimeoutUS(OP2_FB_VSYNC_US);
++#if defined(ARM64_BOARD_SUMIRE)
+     static uint64_t lastSample;
+-    if (elapsed && !displayOff && inputs && swaps == 0 && presents == 0 &&
++    if (probe) {
++        IOLog("Sumire gap id=%u tick=%llu ms=%llu\n", action, now, (now - since) / 19200);
++        sumire_ui_stall_request();
++    } else if (!fb->fLab && elapsed && !displayOff && inputs && swaps == 0 && presents == 0 &&
+         op2_fb_present_count && (!lastSample || now - lastSample >= 3 * second)) {
+         lastSample = now;
+         sumire_ui_stall_request();
++    }
++    if (fb->fLab && (started || elapsed)) {
++        sumire_io_window(now, elapsed != 0);
++        if (elapsed)
++            IOLog("Sumire frames tick=%llu id=%u merged=%u thin=%u held=%u replaced=%u filter=%u\n",
++                now, action, merged, fb->fThin, fb->fHeld, fb->fReplaced,
++                __atomic_load_n(&sumire_filter, __ATOMIC_RELAXED));
+     }
+ #endif
+     if (finished) {
+@@ -1142,7 +1257,48 @@
+ AppleCLCD::presentPending(void)
+ {
+ 	uint64_t now = mach_absolute_time();
+-	bool early = false;
++    /* fFlipPending and the scanout registers belong to this workloop.
++     * A sleep request invalidates stale content, but never blocks SwapWait. */
++    IOLockLock(fLock);
++    bool blank = fNeedBlank, asleep = fPowerOff;
++    if (asleep && fDirty) {
++        fDirty = false;
++        if ((int32_t)(fLastSwapEndID - fCompletedSwapID) > 0)
++            fCompletedSwapID = fLastSwapEndID;
++        IOLockWakeup(fLock, &fCompletedSwapID, false);
++    }
++    bool newer = fDirty;
++    IOLockUnlock(fLock);
++    if (blank) {
++        fFlipPending = fShortHold = fGoodBottom = false;
++        if (op2_fb_last_kick && now - op2_fb_last_kick < OP2_FB_MIN_KICK_TICKS) {
++            if (fPresentNow) fPresentNow->setTimeoutUS(16000);
++            return;
++        }
++        uint32_t idx = fDoubleBuffer ? (fFrontBuf ^ 1) : fFrontBuf;
++        if (fBufPixels[idx] && fActivePipe) {
++            bzero((void *)fBufPixels[idx], (size_t)fRowBytes * fHeight);
++            fFlipIdx = idx;
++            fFlipPixels = fBufPixels[idx];
++            fFlipPhys = fBufPhys[idx];
++            fFlipSwap = 0;
++            fFlipPending = true;
++            flipAndKick();
++        }
++        IOLockLock(fLock);
++        fNeedBlank = false;
++        if (!fPowerOff) fLightAt = mach_absolute_time() + 18 * 19200ULL;
++        IOLockUnlock(fLock);
++        IOLog("Sumire blank tick=%llu\n", mach_absolute_time());
++        if (newer && fPresentNow) fPresentNow->setTimeoutUS(1);
++        return;
++    }
++    if (asleep) return;
++    if (fFlipPending && fShortHold && !newer && now < fHoldUntil) {
++        if (fPresentNow) fPresentNow->setTimeoutUS((uint32_t)((fHoldUntil - now) * 10 / 192 + 1));
++        return;
++    }
++    bool early = false;
+ 	if (op2_fb_last_kick != 0 && (now - op2_fb_last_kick) < OP2_FB_MIN_KICK_TICKS) {
+ 		uint64_t wait_ticks = OP2_FB_MIN_KICK_TICKS - (now - op2_fb_last_kick);
+ 		op2_fb_perf_deferred++;
+@@ -1156,20 +1312,10 @@
+ 			return;
+ 		}
+ 		early = true;
+-	} else if (fFlipPending) {
+-		IOLockLock(fLock);
+-		bool dirty = fDirty;
+-		IOLockUnlock(fLock);
+-		if (!dirty) {
+-			flipAndKick();
+-			return;
+-		}
+-		/* A newer frame is waiting: it overwrites the back buffer and is
+-		 * kicked straight away below. */
+-		flipAndKick();
+-		if (fPresentNow) fPresentNow->setTimeoutUS(1);
+-		return;
+-	}
++    } else if (fFlipPending && !newer) {
++        flipAndKick();
++        return;
++    }
+ 
+ 	uint8_t *rec = NULL;
+ 	IOLockLock(fLock);
+@@ -1188,8 +1334,16 @@
+ 	uint64_t t0 = mach_absolute_time();
+ 	fEarlyCopy = early;
+ 	fEarlyRejected = false;
+-	present(rec);
+-	fEarlyCopy = false;
++    present(rec);
++    fEarlyCopy = false;
++    if (fFlipPending && fPresentNow) {
++        uint64_t tick = mach_absolute_time();
++        uint64_t due = fShortHold ? fHoldUntil : op2_fb_last_kick + OP2_FB_MIN_KICK_TICKS;
++        IOLockLock(fLock);
++        bool queued = fDirty || fNeedBlank;
++        IOLockUnlock(fLock);
++        fPresentNow->setTimeoutUS(!queued && due > tick ? (uint32_t)((due - tick) * 10 / 192 + 1) : 1);
++    }
+ 	uint64_t us = ((mach_absolute_time() - t0) * 10) / 192;
+ 	if (early && fEarlyRejected) {
+ 		/* Not a back-buffer frame: put it back for the timer to present. */
+@@ -1404,10 +1558,30 @@
+ 		setProperty("OP2SwapCount", op2_fb_swap_count, 64);
+ 	}
+ 
+-	IOLockLock(fLock);
+-	memcpy(fPending, rec, OP2_FB_SWAP_REC_SIZE);
+-	fDirty = true;
+-	fLastSwapEndID = get32(rec, 0x40);
++    IOLockLock(fLock);
++    if (fDirty) ++fMerged;
++    memcpy(fPending, rec, OP2_FB_SWAP_REC_SIZE);
++    fDirty = true;
++    fLastSwapEndID = get32(rec, 0x40);
++    if (fPowerOff) {
++        fDirty = false;
++        if ((int32_t)(fLastSwapEndID - fCompletedSwapID) > 0)
++            fCompletedSwapID = fLastSwapEndID;
++        IOLockWakeup(fLock, &fCompletedSwapID, false);
++        IOLockUnlock(fLock);
++        return;
++    }
++    uint64_t submitted = mach_absolute_time();
++    bool first = fLab && !fPowerOff && fActionAt && !fFirstSwap && submitted >= fActionAt;
++    unsigned seq = fAction;
++    uint64_t start = fActionAt;
++    uint32_t id = fLastSwapEndID;
++    if (first) {
++        fFirstSwap = true;
++        fActionSwap = id;
++    }
++    if (fLab && fActionAt && !fGestureLastInput)
++        fLastSubmission = submitted;
+ 	if (fGestureLastInput) {
+         uint64_t now = mach_absolute_time();
+         if (fLastSubmission && now - fLastSubmission > fMaxGap)
+@@ -1421,7 +1595,9 @@
+         }
+     }
+ 	IOLockUnlock(fLock);
+-	if (fPresentNow != NULL && fFlushTicks <= 1) {
++    if (first)
++        IOLog("Sumire submit id=%u swap=%u tick=%llu dt_us=%llu\n", seq, id, submitted, (submitted - start) * 10 / 192);
++    if (fPresentNow != NULL && fFlushTicks <= 1) {
+ 		fPresentNow->setTimeoutUS(1);
+ 	}
+ }
+@@ -1514,15 +1690,7 @@
+ 		}
+ 		return false;
+ 	}
+-	/* Cache-clean the GPU-written source so the pipe fetches fresh pixels. */
+-	if (s->memory != NULL && s->offset < s->memory->getLength()) {
+-		uint64_t len = frameLen;
+-		if (s->offset + len > s->memory->getLength())
+-			len = s->memory->getLength() - s->offset;
+-		uintptr_t src = s->kernelAddress();
+-		if (src != 0 && op2_gpu_renders())
+-			op2_civac((vm_offset_t)(src + s->offset), (vm_size_t)len);
+-	}
++	/* GPU source synchronized before the first pixel sample. */
+ 	/*
+ 	 * Isolation mode (op2fb_hwscale=2): 1:1 direct fetch of the surface's
+ 	 * top-left 1080x1920 with the scaler OFF. If the panel refreshes with a
+@@ -1631,7 +1799,7 @@
+ 	static uint32_t sLastPresentedID = 0;
+ 
+ 	/* Fallback: if swap record had no surface ID specified, maintain previous active surface */
+-	if (target_id == 0 && sLastPresentedID != 0) {
++	if (target_id == 0 && !op2_gpu_renders() && sLastPresentedID != 0) {
+ 		target_id = sLastPresentedID;
+ 	}
+ 
+@@ -1703,7 +1871,22 @@
+ 		    target_id, s->width, s->height);
+ 	}
+ 
+-	uint32_t shown_id = target_id;
++    /* GPU writes are not coherent with cached CPU mappings. Validate before
++     * the first sample. Never search unrelated client buffers on the GPU. */
++    bool gpuFrame = op2_gpu_renders();
++    if (gpuFrame && s != fSurface) {
++        uintptr_t base = s->kernelAddress();
++        uint64_t row = s->bytesPerRow, len = row * s->height;
++        if (!s->memory || !base || !s->width || !s->height ||
++            (s->bytesPerElement && s->bytesPerElement != 4) ||
++            row < (uint64_t)s->width * 4 || s->offset >= s->memory->getLength() ||
++            len > s->memory->getLength() - s->offset) {
++            s->release();
++            return;
++        }
++        op2_civac((vm_offset_t)(base + s->offset), (vm_size_t)len);
++    }
++    uint32_t shown_id = target_id;
+ 	if (fClientUI && s != fSurface && (op2_fb_sample_nz(s, 5000) == 0 || (s->height >= fHeight && op2_fb_sample_nz_bottom(s, 64) == 0))) {
+ 		/*
+ 		 * GPU-less policy (boot-arg op2fb_client_ui=1): the render
+@@ -1760,7 +1943,7 @@
+ 
+ 	{
+ 		static uint32_t sBandLogged = 0;
+-		if (++sBandLogged <= 3 || (sBandLogged % 60) == 0) {
++		if (++sBandLogged <= 3 || (sBandLogged % 600) == 0) {
+ 			uint32_t bands[OP2_FB_BANDS];
+ 			op2_fb_band_nz(s, bands);
+ 			IOLog("OP2 FB: bands surf %u %ux%u #%llu: %u/%u/%u/%u/%u/%u/%u/%u\n",
+@@ -1779,23 +1962,16 @@
+ 		setProperty("OP2HwScaleCount", op2_fb_hwscale_count, 64);
+ 	}
+ 
+-	/*
+-	 * Half-black flash diagnostic: a full-screen frame with visible content
+-	 * up top but a completely black bottom half means we scanned out a surface
+-	 * the GPU had not finished rendering (top rows done, bottom rows zeros).
+-	 * Legit frames are almost never empty across the entire bottom half, so
+-	 * log every occurrence (rate-limited) for correlation with on-screen flashes.
+-	 */
+-	if (shown_nz > 0 && s->width >= fWidth && s->height >= fHeight) {
+-		uint32_t bottom_nz = op2_fb_sample_nz_bottom(s, 64);
+-		if (bottom_nz == 0) {
+-			static uint32_t sHalfBlackLog = 0;
+-			if (++sHalfBlackLog <= 8 || (sHalfBlackLog % 30) == 0) {
+-				IOLog("OP2 FB: HALF-BLACK? present #%llu surf %u (%ux%u) top_nz~%u bottom_nz=0\n",
+-				    pc, target_id, s->width, s->height, shown_nz);
+-			}
+-		}
+-	}
++    /* A dark bottom half can be legitimate. B holds one abrupt change
++     * for up to two refresh periods in the back buffer. The next swap
++     * replaces it, or the timer flips the original pixels unchanged. */
++    bool fullGPU = gpuFrame && s != fSurface && s->width == 1242 && s->height == 2208;
++    bool thin = fullGPU && (!shown_nz || !op2_fb_sample_nz_bottom(s, 64));
++    bool hold = fLab && thin && fGoodBottom && fDoubleBuffer && fActivePipe &&
++        fPresentNow && __atomic_load_n(&sumire_filter, __ATOMIC_RELAXED);
++    if (thin && (++fThin <= 10 || fThin % 60 == 0))
++        IOLog("Sumire thin tick=%llu swap=%u target=%u nz=%u hold=%u n=%u\n",
++            mach_absolute_time(), get32(rec, 0x40), target_id, shown_nz, unsigned(hold), fThin);
+ 
+ 	if (pc <= 4 || (pc % 60) == 0) {
+ 		/* Rate-limited to protect the 256 KB ramoops window. */
+@@ -1804,8 +1980,8 @@
+ 	}
+ 
+ 	static bool sHasNonZeroUI = false;
+-	if (shown_nz > 0) {
+-		sHasNonZeroUI = true;
++	if (shown_nz > 0 || (fullGPU && sHasNonZeroUI && fDoubleBuffer)) {
++        sHasNonZeroUI = true;
+ 	} else {
+ 		/*
+ 		 * Incoming frame has no visible RGB pixels.
+@@ -1899,12 +2075,7 @@
+             memcpy((void *)dstPixels, (const void *)fPixels, (size_t)fRowBytes * fHeight);
+         uintptr_t src = s->kernelAddress();
+         uint32_t bpe = s->bytesPerElement ? s->bytesPerElement : 4;
+-		if (src != 0 && op2_gpu_renders() && s->memory != NULL && s->offset < s->memory->getLength()) {
+-			uint64_t len = (uint64_t)s->bytesPerRow * s->height;
+-			if (s->offset + len > s->memory->getLength())
+-				len = s->memory->getLength() - s->offset;
+-			op2_civac((vm_offset_t)(src + s->offset), (vm_size_t)len);
+-		}
++
+ 		if (src != 0 && bpe == 4 && dstPixels != 0) {
+ 			if (s->width == 1242 && s->height == 2208) {
+ 				static uint32_t sy_map[1920];
+@@ -1966,7 +2137,7 @@
+ 					}
+ 					{
+ 						static uint32_t sDstBandLogged = 0;
+-						if (++sDstBandLogged <= 3 || (sDstBandLogged % 60) == 0) {
++						if (++sDstBandLogged <= 3 || (sDstBandLogged % 600) == 0) {
+ 							uint32_t db[OP2_FB_BANDS];
+ 							op2_fb_band_nz_raw(dstPixels, fWidth, fHeight,
+ 							    fRowBytes, db);
+@@ -2004,8 +2175,24 @@
+ 		 * FLUSH in op2_fb_kick_panel latches SRC0 before START. In early-copy
+ 		 * mode the flip and kick wait for flipAndKick(). */
+ 		__asm__ volatile("dsb sy" ::: "memory");
+-		if (fEarlyCopy) {
+-			fFlipPending = true;
++        if (fFlipPending && fShortHold) {
++            ++fReplaced;
++            if (fReplaced <= 8 || (fReplaced % 60) == 0)
++                IOLog("Sumire replace old=%u new=%u thin=%u tick=%llu\n",
++                    fFlipSwap, get32(rec, 0x40), unsigned(thin), mach_absolute_time());
++        }
++        fFlipPending = fShortHold = false;
++        fGoodBottom = fullGPU && !thin;
++        if (hold) {
++            ++fHeld;
++            fShortHold = true;
++            fEarlyCopy = true;
++            fHoldUntil = mach_absolute_time() + 32 * 19200ULL;
++            fPresentNow->setTimeoutUS(32000);
++        }
++        if (fEarlyCopy) {
++            fFlipSwap = get32(rec, 0x40);
++            fFlipPending = true;
+ 			fFlipIdx = dstIdx;
+ 			fFlipPixels = dstPixels;
+ 			fFlipPhys = dstPhys;
+@@ -2030,7 +2217,7 @@
+ 		}
+ 	}
+ 
+-	if ((pc % 240) == 0)
++	if (!op2_gpu_renders() && (pc % 240) == 0)
+ 		op2_fb_thumb(s, pc);
+ 
+ 	/* Memory barrier to ensure all write-combined stores drain to DRAM */
+@@ -2039,7 +2226,8 @@
+ 	/* Kick command-mode panel to send newly swapped frame to display GRAM */
+ 	if (!fEarlyCopy) {
+ 		op2_fb_kick_panel(fMdpCtl, fPipeFlushBit);
+-		setReadbackSurface(directOK ? s : NULL, directOK ? direct_phys : 0);
++        setReadbackSurface(directOK ? s : NULL, directOK ? direct_phys : 0);
++        noteKick(get32(rec, 0x40));
+ 	}
+ 	if (s != fSurface) {
+ 		s->release();
+@@ -2054,7 +2242,7 @@
+ 	if (!fFlipPending) {
+ 		return;
+ 	}
+-	fFlipPending = false;
++	fFlipPending = fShortHold = false;
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 	if (fActivePipe != NULL) {
+ 		fActivePipe[0x00 / 4] = (fHeight << 16) | fWidth;
+@@ -2076,6 +2264,7 @@
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 	op2_fb_kick_panel(fMdpCtl, fPipeFlushBit);
+ 	setReadbackSurface(NULL, 0);
++    if (fFlipSwap) noteKick(fFlipSwap);
+ }
+ 
+ /*
+@@ -2448,21 +2637,46 @@
+ 			bool off = args->scalarInput[0] == 0;
+ 			static int sKeepOn = -1;
+ 			if (sKeepOn == -1) {
+-				sKeepOn = 1;
++				#if defined(ARM64_BOARD_SUMIRE)
++                sKeepOn = 0;
++#else
++                sKeepOn = 1;
++#endif
+ 				PE_parse_boot_argn("op2fb_keepon", &sKeepOn, sizeof(sKeepOn));
+ 			}
+ 			if (sKeepOn != 0 && off) {
+ 				IOLog("OP2 FB: userland display sleep requested (op2fb_keepon active, panel stays on)\n");
+ 				break;
+ 			}
+-			IOLockLock(fFB->fLock);
+-			if (off != fFB->fPowerOff) {
+-				fFB->fPowerOff = off;
+-				fFB->fFadeStep = 0;
+-				fFB->fDirty = true;     /* on: redraw the latest frame */
+-			}
+-			IOLockUnlock(fFB->fLock);
+-			IOLog("OP2 FB: display %s\n", off ? "off" : "on");
++            uint64_t tick = mach_absolute_time();
++            IOLockLock(fFB->fLock);
++            bool change = off != fFB->fPowerOff;
++            if (change) {
++                fFB->fPowerOff = off;
++                fFB->fFadeStep = 0;
++                if (off) {
++                    if (fFB->fDirty) {
++                        fFB->fDirty = false;
++                        if ((int32_t)(fFB->fLastSwapEndID - fFB->fCompletedSwapID) > 0)
++                            fFB->fCompletedSwapID = fFB->fLastSwapEndID;
++                        IOLockWakeup(fFB->fLock, &fFB->fCompletedSwapID, false);
++                    }
++                    fFB->fNeedBlank = true;
++                    fFB->fWakeAt = 0;
++                    fFB->fLightAt = 0;
++                    fFB->fActionAt = 0;
++                    fFB->fFingerDown = false;
++                    fFB->fFirstSwap = false;
++                } else {
++                    /* Do not replay an unlocked surface. No fresh swap is
++                     * required to enable the lamp over a cleared buffer. */
++                    fFB->fWakeAt = tick;
++                    fFB->fLightAt = tick + 250 * 19200ULL;
++                }
++            }
++            IOLockUnlock(fFB->fLock);
++            if (change && fFB->fPresentNow) fFB->fPresentNow->setTimeoutUS(1);
++            IOLog("OP2 FB: display %s tick=%llu changed=%u\n", off ? "off" : "on", tick, unsigned(change));
+ 		}
+ 		break;
+ 	case kOP2FBIsMainDisplay:

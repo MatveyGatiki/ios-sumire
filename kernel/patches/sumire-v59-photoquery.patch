@@ -1,0 +1,26 @@
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -2368,6 +2368,23 @@
+ 		break;
+ 	}
+ out:
++#if defined(ARM64_BOARD_SUMIRE)
++	/* Result codes only, from framework lookups by tccd or the process
++	 * itself. Preserve identity, validation and policy decisions. */
++	if (pt && (forself || !strcmp(current_proc()->p_comm,"tccd")) &&
++	    (!strcmp(pt->p_comm,"MobileSlideShow") || !strcmp(pt->p_comm,"assetsd"))) {
++		extern bool sumire_audio_lab_enabled(void);
++		unsigned op=ops==CS_OPS_STATUS ? 0 : ops==CS_OPS_IDENTITY ? 1 :
++		    ops==CS_OPS_CDHASH ? 2 : ops==CS_OPS_TEAMID ? 3 : 4;
++		if (op<4 && sumire_audio_lab_enabled()) {
++			static unsigned count[2][2][4];
++			unsigned app=!strcmp(pt->p_comm,"assetsd"), caller=!forself;
++			if (__atomic_fetch_add(&count[app][caller][op],1u,__ATOMIC_RELAXED)<4)
++				printf("Sumire photoquery app=%u from=%u op=%u err=%d\n",
++				    app,caller,op,error);
++		}
++	}
++#endif
+ 	proc_rele(pt);
+ 	return error;
+ }

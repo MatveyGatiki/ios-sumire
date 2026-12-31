@@ -1,0 +1,46 @@
+--- a/osfmk/arm64/op2_snapshot.c
++++ b/osfmk/arm64/op2_snapshot.c
+@@ -460,6 +460,22 @@
+ 	return true;
+ }
+ 
++/* Начало проверки частоты в стендовом профиле Sumire. */
++#if defined(ARM64_BOARD_SUMIRE)
++extern int sumire_panel_asleep(void);
++#endif
++static int
++s71_cpu_limit(int limited, int temp, int hot)
++{
++#if defined(ARM64_BOARD_SUMIRE)
++    if (sumire_panel_asleep()) return 1;
++#endif
++    if (temp >= hot) return 1;
++    if (temp <= (int64_t)hot - 10) return 0;
++    return limited;
++}
++/* Конец проверки частоты. */
++
+ static void
+ op2_thermal_thread(__unused void *param, __unused wait_result_t wr)
+ {
+@@ -508,13 +524,17 @@
+ 			    t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11], t[12], t[13], t[14], t[15]);
+ 		}
+ 		if (valid > 0 && mx > -40 && mx < 150) {   /* plausible readings only drive decisions */
+-			if (!op2_temp_throttled && mx >= (int)hot) {
++			int cap = s71_cpu_limit(op2_temp_throttled, mx, (int)hot);
++			if (!op2_temp_throttled && cap) {
+ 				op2_temp_throttled = 1;
+ 				int mhz = op2_cpu_set_throttle(1);
+-				printf("OP2 THERM: %d C >= %u: CPU throttled to ~%d MHz\n", mx, hot, mhz);
++				if (mx < (int)hot)
++					printf("Sumire v71 idle cap C=%d MHz=%d\n", mx, mhz);
++				else
++					printf("OP2 THERM: %d C >= %u: CPU throttled to ~%d MHz\n", mx, hot, mhz);
+ 				printf("OP2 THERM: at limit C: %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", t[0], t[1],
+ 				    t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11], t[12], t[13], t[14], t[15]);
+-			} else if (op2_temp_throttled && mx <= (int)hot - 10) {   /* 60 C with the default */
++			} else if (op2_temp_throttled && !cap) {   /* 60 C with the default */
+ 				op2_temp_throttled = 0;
+ 				int mhz = op2_cpu_set_throttle(0);
+ 				printf("OP2 THERM: %d C: CPU back to ~%d MHz\n", mx, mhz);

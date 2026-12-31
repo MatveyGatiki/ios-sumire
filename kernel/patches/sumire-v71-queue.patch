@@ -1,0 +1,24 @@
+--- a/bsd/kern/kdebug.c
++++ b/bsd/kern/kdebug.c
+@@ -1781,8 +1781,10 @@
+ 	int err;
+ #if defined(ARM64_BOARD_SUMIRE)
+     if (__improbable(uap->code==0x2104b45cu && uap->arg1==0x534d3538u &&
+-                     uap->arg2>=1 && uap->arg2<=104 && (uap->arg2<57 || uap->arg2>=65) &&
++                     uap->arg2>=1 && uap->arg2<=111 && (uap->arg2<57 || uap->arg2>=65) &&
+                      (uap->arg2<=36 || uap->arg4<=(
++                        uap->arg2>=106 ? 1u :
++                        uap->arg2==105 ? 7u :
+                         uap->arg2==104 ? 0u :
+                         uap->arg2==103 ? 384000u :
+                         uap->arg2==102 ? 128u :
+@@ -1830,7 +1832,8 @@
+      * No payload strings. This does not enable system tracing or alter
+      * kdebug filters, return values or event delivery. */
+     if (__improbable(uap->code == 0x2104b454u && uap->arg1 == 0x534d3435u &&
+-                     uap->arg2 >= 1 && uap->arg2 <= 20 && uap->arg3 <= 1000 &&
++                     uap->arg2 >= 1 && uap->arg2 <= 30 &&
++                     (uap->arg2 <= 20 ? uap->arg3 <= 1000 : uap->arg3 == 1) &&
+                      ((uap->arg2==20 && uap->arg4) || (uap->arg2!=20 && !uap->arg4)) && p && !strcmp(p->p_comm, "mediaserverd"))) {
+         if (uap->arg2==20 && sumire_audio_lab_enabled())
+             s48_confirm(uap->arg4,(unsigned)uap->arg3);

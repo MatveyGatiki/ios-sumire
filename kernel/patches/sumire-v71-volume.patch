@@ -1,0 +1,188 @@
+--- a/userland/op2audio/OP2NullAudio.c
++++ b/userland/op2audio/OP2NullAudio.c
+@@ -151,6 +151,138 @@
+     }
+ }
+ 
++/* Системный AudioDataSourceControl для единственного выхода OP2NullAudio.
++ * Ссылки на интерфейс AudioHardwareBase.h, AudioHardware.h из SDK 10.14.
++ * Не публикуем вход, детектор разъёма или средства защиты динамика.
++ * Формат соответствует fmt() и очереди SumirePCM. */
++#include <stddef.h>
++#define S71_CONTROL 5u
++#define S71_SOURCE ((UInt32)kAudioStreamTerminalTypeSpeaker)
++#define S71_LAYOUT (offsetof(AudioChannelLayout, mChannelDescriptions) + 2u*sizeof(AudioChannelDescription))
++
++static UInt32
++s71OutputSize(AudioObjectID obj, const AudioObjectPropertyAddress *a)
++{
++    if (!a || a->mElement != kAudioObjectPropertyElementMaster) return 0;
++    if (obj == kDevice) {
++        if (a->mScope == kAudioObjectPropertyScopeGlobal && a->mSelector == 'asrt')
++            return sizeof(Float64);
++        if (a->mScope != kAudioObjectPropertyScopeOutput) return 0;
++        switch (a->mSelector) {
++        case kAudioDevicePropertyPreferredChannelLayout: return S71_LAYOUT;
++        case 'slay': return offsetof(AudioBufferList, mBuffers)+sizeof(AudioBuffer);
++        case 'ssrc': case 'ssc#': return sizeof(UInt32);
++        default: return 0;
++        }
++    }
++    if (obj != S71_CONTROL || a->mScope != kAudioObjectPropertyScopeGlobal) return 0;
++    switch (a->mSelector) {
++    case kAudioObjectPropertyOwnedObjects: return 1; /* нет дочерних объектов */
++    case kAudioObjectPropertyName:
++    case kAudioSelectorControlPropertyItemName: return sizeof(CFStringRef);
++    case kAudioObjectPropertyOwner:
++    case kAudioObjectPropertyBaseClass:
++    case kAudioObjectPropertyClass:
++    case kAudioControlPropertyScope:
++    case kAudioControlPropertyElement:
++    case kAudioSelectorControlPropertyCurrentItem:
++    case kAudioSelectorControlPropertyAvailableItems:
++    case kAudioSelectorControlPropertyItemKind: return sizeof(UInt32);
++    default: return 0;
++    }
++}
++
++static OSStatus
++s71OutputRead(AudioObjectID obj, const AudioObjectPropertyAddress *a,
++              UInt32 qs, const void *q, UInt32 capacity, UInt32 *outSize, void *out)
++{
++    UInt32 bytes = s71OutputSize(obj,a);
++    *outSize = 0;
++    if (!bytes) return kAudioHardwareUnknownPropertyError;
++    if (bytes == 1) return 0;
++    if (!out || capacity < bytes) return kAudioHardwareBadPropertySizeError;
++    if (a->mSelector == kAudioSelectorControlPropertyItemName ||
++        a->mSelector == kAudioSelectorControlPropertyItemKind) {
++        UInt32 item;
++        if (!q || qs != sizeof(item)) return kAudioHardwareBadPropertySizeError;
++        memcpy(&item,q,sizeof(item));
++        if (item != S71_SOURCE) return kAudioHardwareIllegalOperationError;
++    }
++    UInt32 value = 0;
++    switch (a->mSelector) {
++    case kAudioObjectPropertyBaseClass: value = kAudioSelectorControlClassID; break;
++    case kAudioObjectPropertyClass:
++        volumeMark(21,1);
++        value = kAudioDataSourceControlClassID;
++        break;
++    case kAudioObjectPropertyOwner: value = kDevice; break;
++    case kAudioControlPropertyScope: value = kAudioObjectPropertyScopeOutput; break;
++    case kAudioControlPropertyElement: value = kAudioObjectPropertyElementMaster; break;
++    case kAudioSelectorControlPropertyCurrentItem:
++    case kAudioSelectorControlPropertyAvailableItems:
++        volumeMark(a->mSelector == kAudioSelectorControlPropertyCurrentItem ? 22 : 23,1);
++        value = S71_SOURCE;
++        break;
++    case kAudioSelectorControlPropertyItemKind:
++        volumeMark(24,1);
++        value = 0; /* нет специального вида элемента */
++        break;
++    case kAudioSelectorControlPropertyItemName:
++    case kAudioObjectPropertyName: {
++        CFStringRef title = a->mSelector == kAudioObjectPropertyName ?
++            CFSTR("Output Source") : CFSTR("Speaker");
++        CFRetain(title);
++        if (a->mSelector == kAudioSelectorControlPropertyItemName) volumeMark(25,1);
++        memcpy(out,&title,sizeof(title));
++        *outSize = sizeof(title);
++        return 0;
++    }
++    case 'ssrc': case 'ssc#':
++        volumeMark(a->mSelector == 'ssrc' ? 26 : 27,1);
++        value = S71_SOURCE;
++        break;
++    case 'asrt': {
++        Float64 rate = kRate;
++        volumeMark(28,1);
++        memcpy(out,&rate,sizeof(rate));
++        *outSize = sizeof(rate);
++        return 0;
++    }
++    case 'slay': {
++        AudioBufferList list;
++        memset(&list,0,sizeof(list));
++        list.mNumberBuffers = 1;
++        list.mBuffers[0].mNumberChannels = kChannels;
++        volumeMark(29,1);
++        memcpy(out,&list,bytes);
++        *outSize = bytes;
++        return 0;
++    }
++    case kAudioDevicePropertyPreferredChannelLayout: {
++        /* AudioChannelLayout заканчивается переменным массивом.
++         * Собираем две записи без индексации за концом массива [1]. */
++        AudioChannelLayout layout;
++        AudioChannelDescription pair[2];
++        memset(&layout,0,sizeof(layout));
++        memset(pair,0,sizeof(pair));
++        layout.mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions;
++        layout.mNumberChannelDescriptions = 2;
++        pair[0].mChannelLabel = kAudioChannelLabel_Left;
++        pair[1].mChannelLabel = kAudioChannelLabel_Right;
++        volumeMark(30,1);
++        memcpy(out,&layout,offsetof(AudioChannelLayout,mChannelDescriptions));
++        memcpy((char *)out+offsetof(AudioChannelLayout,mChannelDescriptions),pair,sizeof(pair));
++        *outSize = bytes;
++        return 0;
++    }
++    default: return kAudioHardwareUnknownPropertyError;
++    }
++    memcpy(out,&value,sizeof(value));
++    *outSize = sizeof(value);
++    return 0;
++}
++
++
+ /* OwnedObjects optionally filters by class, including parent classes.
+  * A short destination gets a prefix of complete object IDs only. */
+ static OSStatus
+@@ -163,22 +295,26 @@
+         return 0;
+     Boolean stream = a->mSelector == kAudioDevicePropertyStreams;
+     Boolean volume = a->mSelector == kAudioObjectPropertyControlList;
++    Boolean source = volume;
+     if (a->mSelector == kAudioObjectPropertyOwnedObjects) {
+         if (qs % sizeof(AudioClassID) || (qs && !q))
+             return kAudioHardwareBadPropertySizeError;
+-        stream = volume = qs == 0;
++        stream = volume = source = qs == 0;
+         for (UInt32 i = 0; i < qs; i += sizeof(AudioClassID)) {
+             AudioClassID id;
+             memcpy(&id, (const char *)q + i, sizeof(id));
+             stream |= id == kAudioObjectClassID || id == kAudioStreamClassID;
++            source |= id == kAudioObjectClassID || id == kAudioControlClassID ||
++                id == kAudioSelectorControlClassID || id == kAudioDataSourceControlClassID;
+             volume |= id == kAudioObjectClassID || id == kAudioControlClassID ||
+                 id == kAudioLevelControlClassID || id == kAudioVolumeControlClassID;
+         }
+     }
+-    AudioObjectID ids[2];
++    AudioObjectID ids[3];
+     UInt32 n = 0;
+     if (stream) ids[n++] = kStream;
+     if (volume) ids[n++] = kVolume;
++    if (source) ids[n++] = S71_CONTROL;
+     if (capacity / sizeof(AudioObjectID) < n) n = capacity / sizeof(AudioObjectID);
+     *size = n * sizeof(AudioObjectID);
+     if (dst && n) {
+@@ -592,6 +728,8 @@
+ 	if (!a) return 0;
+ 	AudioObjectPropertyAddress level;
+ 	if (deviceLevel(obj, a, &level)) return volumeSize(&level);
++    UInt32 extra = s71OutputSize(obj,a);
++    if (extra) return extra;
+ 	switch (obj) {
+ 	case kVolume: return volumeSize(a);
+ 	case kPlugIn:
+@@ -733,6 +871,8 @@
+ 	if (propSize(obj, a) == 0)
+ 		return kAudioHardwareUnknownPropertyError;
+ 	if (!outSize || (!out && inSize)) return kAudioHardwareIllegalOperationError;
++    if (s71OutputSize(obj,a))
++        return s71OutputRead(obj,a,qs,q,inSize,outSize,out);
+ 	AudioObjectPropertyAddress level;
+ 	if (deviceLevel(obj, a, &level)) {
+ 		volumeMark(16, 1);

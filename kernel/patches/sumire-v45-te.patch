@@ -1,0 +1,546 @@
+--- a/bsd/dev/op2_usb.c
++++ b/bsd/dev/op2_usb.c
+@@ -234,7 +234,7 @@
+ 	    c == 'R' || c == 'N' || c == 'C' || c == 'D' ||
+ 	    c == 'T' || c == 'V' || c == 'U' || c == 'W' ||
+ 	    c == 'G' || c == 'F' || c == 'P' || c == 'X' || c == 'Y' || c == 'I' || c == 'O' ||
+-	    c == 'H' || c == 'J' || c == 'K' || c == 'L' || c == 'E' || c == 'Z')
++	    c == 'H' || c == 'J' || c == 'K' || c == 'L' || c == 'E' || c == 'Z' || (c >= '0' && c <= '6'))
+ 		sumire_ui_mode(c);
+ }
+ #endif
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -93,6 +93,7 @@
+ 
+ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ 
++static const volatile uint32_t *s45_mmcc;
+ static uint64_t op2_fb_last_kick = 0;
+ static uint64_t op2_fb_kick_count = 0;
+ static uint64_t op2_fb_present_count; /* moved up: vsyncFired timeline reads it */
+@@ -822,7 +823,8 @@
+     int stackMode = 0;
+     PE_parse_boot_argn("sumire_stack", &stackMode, sizeof(stackMode));
+     fLab = (stackMode == 4);
+-    if (fLab) IOLog("Sumire v44: display lab, A filter=0 samples=1 pace=V read=W tx=F use=I check=X panel=E\n");
++    if (fLab) s45_mmcc=mmcc;
++    if (fLab) IOLog("Sumire v45: display lab, A filter=0 samples=1 pace=V read=W tx=F use=I check=X panel=E sync=1\n");
+ 	fVsync->setTimeoutUS(OP2_FB_VSYNC_US);
+ 
+ 	IOLog("OP2 FB: fPixels=0x%lx fPhys=0x%llx %ux%u stride=%u\n",
+@@ -2055,6 +2057,405 @@
+     s44.staged_slot=slot;
+     s44.staged_id=swap;
+ }
++/* Sumire v45. Measure an external frame reference without changing
++ * the pin mux, clocks, PP0, interrupts or the panel's DCS state.
++ * One display workloop consumes a sample from a preemptible thread. */
++enum { S45_MS=19200u, S45_PERIOD=320000u, S45_MIN=307200u, S45_MAX=332800u,
++       S45_VALID=850*S45_MS, S45_JITTER=2304u };
++struct S45Measure {
++    uint64_t first,last;
++    unsigned n,low,high;
++};
++static inline uint64_t
++s45_diff(uint64_t a,uint64_t b)
++{
++    return a>b ? a-b : b-a;
++}
++static bool
++s45_push(S45Measure &m,uint64_t tick)
++{
++    if (!tick || tick<=m.last) return false;
++    if (m.last) {
++        uint64_t gap=tick-m.last;
++        if (gap<100*S45_MS/1000) return false;
++        if (gap>=S45_MIN && gap<=S45_MAX) {
++            if (gap<m.low) m.low=(unsigned)gap;
++            if (gap>m.high) m.high=(unsigned)gap;
++            m.last=tick;
++            ++m.n;
++            return m.n>=4 && m.high-m.low<=S45_JITTER;
++        }
++    }
++    m.first=m.last=tick;
++    m.n=1;
++    m.low=S45_MAX;
++    m.high=0;
++    return false;
++}
++static inline bool
++s45_input(unsigned cfg)
++{
++    unsigned function=(cfg>>2)&15u;
++    return cfg!=0xffffffffu && !(cfg&0x200u) && function<=1;
++}
++/* Keep each reference in a single atomic word. Period occupies 20 bits.
++ * Reject wrapped edges rather than inferring an epoch from an old lock. */
++static uint64_t
++s45_reference(uint64_t edge,unsigned step)
++{
++    if (!edge || edge>=(1ULL<<44) || step<S45_MIN || step>S45_MAX) return 0;
++    return (edge<<20)|step;
++}
++static bool
++s45_fresh(uint64_t sample,uint64_t now)
++{
++    unsigned step=sample&0xfffffu;
++    uint64_t edge=sample>>20;
++    return edge && step>=S45_MIN && step<=S45_MAX && now>=edge && now-edge<=S45_VALID;
++}
++static uint64_t
++s45_correct(uint64_t sample,uint64_t edge)
++{
++    if (!s45_fresh(sample,edge)) return 0;
++    unsigned step=sample&0xfffffu;
++    uint64_t dt=edge-(sample>>20);
++    unsigned cycles=(unsigned)((dt+step/2)/step);
++    if (cycles<4 || s45_diff(dt,(uint64_t)cycles*step)>2*S45_JITTER) return 0;
++    return s45_reference(edge,(unsigned)((dt+cycles/2)/cycles));
++}
++struct S45Plan {
++    uint64_t ready,aim,due;
++    unsigned step,mode;
++};
++static S45Plan
++s45_plan(uint64_t now,uint64_t last,unsigned spacing,unsigned mode,uint64_t sample)
++{
++    S45Plan p={};
++    if (!mode || mode>5 || !now || last>now || spacing>20*S45_MS ||
++        now>(~0ULL-40*S45_MS)) return p;
++    if (mode!=5 && !s45_fresh(sample,now)) return p;
++    unsigned step=mode==5 ? S45_PERIOD : (unsigned)(sample&0xfffffu);
++    uint64_t anchor=mode==5 ? 0 : sample>>20;
++    unsigned phase=mode==5 ? 0 : ((mode-1)*step)/4;
++    uint64_t first=last && last+spacing>now ? last+spacing : now;
++    unsigned since=(unsigned)((first-anchor+step-phase)%step);
++    /* Keep a frame which just made the edge, instead of losing a cycle
++     * to sub-millisecond timer or memcpy variation. */
++    p.aim=since<=S45_MS/2 && first>=since ? first-since : first+step-since;
++    p.due=p.aim>first ? p.aim : first;
++    if (p.due-now>20*S45_MS || (mode!=5 && !s45_fresh(sample,p.due))) return S45Plan{};
++    p.mode=mode; p.ready=now; p.step=step;
++    return p;
++}
++static unsigned
++s45_delay(const S45Plan &p,uint64_t now,unsigned current)
++{
++    if (!p.mode || current!=p.mode || now<p.ready || now>=p.due || p.due-now>20*S45_MS) return 0;
++    return (unsigned)((p.due-now)*10/192)+1;
++}
++static bool
++s45_aligned(const S45Plan &p,uint64_t when)
++{
++    return p.step && when>=p.ready && s45_diff(when,p.aim)<=S45_MS;
++}
++static unsigned
++s45_phase(uint64_t sample,uint64_t when)
++{
++    if (!s45_fresh(sample,when)) return 4;
++    unsigned step=sample&0xfffffu;
++    return (unsigned)(((when-(sample>>20))%step)*4/step);
++}
++/* The display workloop sets a demand deadline. No individual workloop
++ * callback spins on GPIO. Reading TLMM GPIO10 uses pin config + input
++ * only; neither the interrupt latch nor the pin configuration is written. */
++static uint64_t s45_demand, s45_sample;
++static unsigned s45_force,s45_select=1,s45_requests,s45_generation,s45_published;
++/* Only the worker publishes. A concurrent sleep invalidates both an old
++ * reference and any publication still in flight for that generation. */
++static uint64_t
++s45_read_sample(void)
++{
++    unsigned gen=__atomic_load_n(&s45_generation,__ATOMIC_ACQUIRE);
++    uint64_t ref=__atomic_load_n(&s45_sample,__ATOMIC_ACQUIRE);
++    if (gen!=__atomic_load_n(&s45_published,__ATOMIC_ACQUIRE) ||
++        gen!=__atomic_load_n(&s45_generation,__ATOMIC_ACQUIRE)) return 0;
++    return ref;
++}
++static inline bool
++s45_awake(uint64_t now,unsigned gen)
++{
++    return gen==__atomic_load_n(&s45_generation,__ATOMIC_ACQUIRE) &&
++        now<__atomic_load_n(&s45_demand,__ATOMIC_ACQUIRE);
++}
++static void
++s45_reader(__unused void *arg,__unused wait_result_t reason)
++{
++    const volatile uint32_t *gpio=(const volatile uint32_t *)ml_io_map(0xfd511000,0x1000);
++    if (!gpio) {
++        IOLog("Sumire TE unavailable gpio-map\n");
++        return;
++    }
++    unsigned tries=0,miss=0,updates=0,seen=0,prior=0;
++    uint64_t retry=0;
++    for (;;) {
++        uint64_t now=mach_absolute_time();
++        unsigned gen=__atomic_load_n(&s45_generation,__ATOMIC_ACQUIRE);
++        if (!s45_awake(now,gen)) {
++            if (gen!=prior) retry=0;
++            IOSleep(150);
++            continue;
++        }
++        if (__atomic_exchange_n(&s45_force,0u,__ATOMIC_ACQ_REL) || gen!=prior) {
++            __atomic_store_n(&s45_sample,0ULL,__ATOMIC_RELEASE);
++            prior=gen;
++            retry=0;
++        }
++        if (now<retry) { IOSleep(100); continue; }
++        unsigned cfg=gpio[0xa0/4];
++        if (!s45_input(cfg)) {
++            __atomic_store_n(&s45_sample,0ULL,__ATOMIC_RELEASE);
++            if (!seen++) IOLog("Sumire TE unavailable tick=%llu cfg=%x\n",now,cfg);
++            retry=now+10*19200000ULL;
++            continue;
++        }
++        uint64_t sample=s45_read_sample();
++        bool tracking=s45_fresh(sample,now);
++        const uint64_t budget=(tracking ? 19 : 86)*S45_MS;
++        S45Measure m={};
++        unsigned reads=0,ones=0,edges=0,gaps=0;
++        bool high=(gpio[0xa4/4]&1u)!=0;
++        uint64_t before=mach_absolute_time(),begin=before,stamp=before,good=0;
++        /* The normal-priority worker stays preemptible. Reject any edge
++         * whose arrival was hidden by more than 80 us of scheduling. */
++        while (stamp>=begin && stamp-begin<budget && reads<60000) {
++            IODelay(2);
++            unsigned v=gpio[0xa4/4];
++            stamp=mach_absolute_time();
++            if (v==0xffffffffu || stamp<before || !s45_awake(stamp,gen)) break;
++            ++reads;
++            bool level=(v&1u)!=0;
++            ones+=level;
++            if (stamp-before>1536u) ++gaps;
++            else if (level && !high) {
++                ++edges;
++                if (tracking) {
++                    good=s45_correct(sample,stamp);
++                    if (good) break;
++                } else if (s45_push(m,stamp)) {
++                    good=s45_reference(stamp,(unsigned)((m.last-m.first+(m.n-1)/2)/(m.n-1)));
++                    break;
++                }
++            }
++            high=level;
++            before=stamp;
++        }
++        if (!s45_awake(stamp,gen)) continue;
++        if (stamp<begin || gpio[0xa0/4]!=cfg) {
++            __atomic_store_n(&s45_sample,0ULL,__ATOMIC_RELEASE);
++            IOSleep(300);
++            continue;
++        }
++        ++tries;
++        if (good) ++updates;
++        else ++miss;
++        __atomic_store_n(&s45_sample,good,__ATOMIC_RELEASE);
++        __atomic_store_n(&s45_published,gen,__ATOMIC_RELEASE);
++        if (tries<=3 || (!good && (miss<=6 || !(miss%10))) || (good && (!tracking || !(updates%60))))
++            IOLog("Sumire sensor tick=%llu cfg=%x reads=%u ones=%u edges=%u gaps=%u dur_us=%u tracking=%u period=%u ok=%u miss=%u\n",
++                stamp,cfg,reads,ones,edges,gaps,(unsigned)((stamp-begin)*10/192),
++                (unsigned)tracking,(unsigned)(good&0xfffffu),updates,miss);
++        if (good) retry=0;
++        else if (!tracking) retry=stamp+(miss<=2 ? 2 : 12)*19200000ULL;
++        IOSleep(good ? 362 : 170);
++    }
++}
++static void
++s45_invalidate(void)
++{
++    __atomic_store_n(&s45_demand,0ULL,__ATOMIC_RELEASE);
++    __atomic_store_n(&s45_force,0u,__ATOMIC_RELEASE);
++    __atomic_fetch_add(&s45_generation,1u,__ATOMIC_ACQ_REL);
++    __atomic_store_n(&s45_sample,0ULL,__ATOMIC_RELEASE);
++}
++static void
++s45_demand_edge(uint64_t now)
++{
++    static bool started;
++    if (!started) {
++        started=true;
++        thread_t thread;
++        if (kernel_thread_start(s45_reader,NULL,&thread)==KERN_SUCCESS) thread_deallocate(thread);
++        else IOLog("Sumire TE unavailable thread\n");
++    }
++    __atomic_store_n(&s45_demand,now+1500*S45_MS,__ATOMIC_RELEASE);
++}
++/* All scheduling state other than the command byte and reference belongs
++ * to the display workloop. Never sleep or poll TLMM on this workloop. */
++static struct {
++    S45Plan pending;
++    uint64_t next, cost, late_us;
++    unsigned swap, epoch, total, missing, bypass, planned, hit, late, watchdog;
++    unsigned stopped, deferred, peak, hist[5], wired, faults, span;
++    bool asleep;
++} s45;
++static void
++s45_wire(AppleCLCD *fb, uint64_t now)
++{
++    const volatile uint32_t *d=fb->fDsi0, *m=s45_mmcc;
++    if (!s44.eligible || !s44_path(fb) || !d || d[2]==0xffffffffu) return;
++    IOLog("Sumire wire tick=%llu trig=%x lane=%x lane_ctrl=%x phyerr=%x eot=%x clkout=%x cmd=%x dcs=%x stream=%x size=%x\n",
++        now,d[0x84/4],d[0xa8/4],d[0xac/4],d[0xb4/4],d[0xcc/4],d[0xc4/4],
++        d[0x40/4],d[0x44/4],d[0x58/4],d[0x5c/4]);
++    if (!m) return;
++    unsigned pclk=m[0x2334/4],byte=m[0x233c/4];
++    IOLog("Sumire clocks tick=%llu vsync=%x src=%x cfg=%x mdp=%x pclk=%x byte=%x pcfg=%x m=%x n=%x d=%x bcfg=%x\n",
++        now,m[0x2328/4],m[0x2080/4],m[0x2084/4],m[0x2044/4],pclk,byte,m[0x2004/4],
++        m[0x2008/4],m[0x200c/4],m[0x2010/4],m[0x2124/4]);
++    /* DSI0 20nm PHY starts at +0x500 in this existing 4 KiB map.
++     * Its timing bank is not part of the shifted DSI host registers. */
++    if ((pclk&0x80000001u)==1 && (byte&0x80000001u)==1 && (m[0x2308/4]&0x80000001u)==1) {
++        const volatile uint32_t *t=d+0x640/4;
++        IOLog("Sumire phy tick=%llu timing=%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x\n",
++            now,t[0],t[1],t[2],t[3],t[4],t[5],t[6],t[7],t[8],t[9],t[10],t[11]);
++    }
++}
++
++static void
++s45_status(uint64_t now)
++{
++    uint64_t ref=s45_read_sample();
++    unsigned hz=s45_fresh(ref,now) ? (unsigned)(ref&0xfffffu) : 0;
++    IOLog("Sumire sync tick=%llu mode=%u epoch=%u period=%u starts=%u plan=%u hit=%u late=%u stale=%u bypass=%u cancel=%u\n",
++        now,s45_select,s45.epoch,hz,s45.total,s45.planned,s45.hit,s45.late,s45.missing,s45.bypass,s45.stopped);
++    IOLog("Sumire phase45 tick=%llu epoch=%u q0=%u q1=%u q2=%u q3=%u unknown=%u us=%llu peak=%u late_us=%llu slow=%u wide=%u phyerr=%x\n",
++        now,s45.epoch,s45.hist[0],s45.hist[1],s45.hist[2],s45.hist[3],s45.hist[4],
++        s45.cost,s45.peak,s45.late_us,s45.watchdog,s45.span,s45.faults);
++    s45.next=now+19200000ULL;
++}
++static void
++s45_clear(void)
++{
++    if (s45.pending.mode) ++s45.stopped;
++    s45.pending=S45Plan{};
++    s45.swap=0;
++}
++static bool
++s45_dark(AppleCLCD *fb,uint64_t now)
++{
++    IOLockLock(fb->fLock);
++    bool dark=fb->fPowerOff || fb->fNeedBlank || fb->fWakeAt || now<fb->fLightAt;
++    IOLockUnlock(fb->fLock);
++    return dark;
++}
++static void
++s45_tick(AppleCLCD *fb,uint64_t now)
++{
++    unsigned request=__atomic_exchange_n(&s45_requests,0u,__ATOMIC_ACQ_REL);
++    if (s45_dark(fb,now)) {
++        if (!s45.asleep) {
++            s45.asleep=true;
++            s45_invalidate();
++            s45_clear();
++            s45.wired=0;
++        }
++        return;
++    }
++    s45.asleep=false;
++    if (request>='0' && request<='6') {
++        s45_status(now);
++        s45_clear();
++        s45_select=request-'0';
++        ++s45.epoch;
++        if (s45_select==0 || s45_select==6) s45_invalidate();
++        if (s45_select==6) __atomic_store_n(&s45_force,1u,__ATOMIC_RELEASE);
++        if (s45_select && s44.eligible) s45_demand_edge(now);
++        uint64_t ref=s45_read_sample();
++        IOLog("Sumire align tick=%llu mode=%u epoch=%u eligible=%u lock=%u\n",now,
++            s45_select,s45.epoch,(unsigned)s44.eligible,(unsigned)s45_fresh(ref,now));
++        sumire_emit_mark(request);
++        s45_status(now);
++    }
++    if (!s44.eligible || s44.mode!='E' || s44.active) return;
++    if (!s45.wired || (s45.wired==1 && op2_fb_present_count)) {
++        s45.wired=op2_fb_present_count ? 2 : 1;
++        s45_wire(fb,now);
++        if (s45_select) s45_demand_edge(now);
++    }
++    if (fb->fDsi0) {
++        unsigned err=fb->fDsi0[0xb4/4];
++        if (err!=0xffffffffu) s45.faults|=err;
++    }
++    if (now>=s45.next && (s45.total || s45.wired==1)) {
++        static unsigned last=~0u;
++        if (last!=s45.total) { last=s45.total; s45_status(now); }
++    }
++}
++
++/* The copy is finished. It is safe to release the client now. An armed
++ * flip protects the back slot from newer swaps until its timer expires. */
++static bool
++s45_arm(AppleCLCD *fb,uint64_t now,uint32_t swap)
++{
++    s45_clear();
++    if (!swap || !fb->fPresentNow || !s44.eligible || s44.mode!='E' || s44.active ||
++        !s45_select || s45_dark(fb,now) || !s44_path(fb)) return false;
++    s45_demand_edge(now);
++    if (s45_select==6 || sumire_tx_select(0) || sumire_spacing()!=300000ULL) {
++        ++s45.bypass;
++        return false;
++    }
++    uint64_t ref=s45_read_sample();
++    S45Plan p=s45_plan(now,op2_fb_last_kick,300000u,s45_select,ref);
++    if (!p.mode) {
++        if (s45_select!=5 && !s45_fresh(ref,now)) ++s45.missing;
++        else ++s45.bypass;
++        return false;
++    }
++    s45.pending=p;
++    s45.swap=swap;
++    ++s45.planned;
++    if (p.due>now) ++s45.deferred;
++    return p.due>now;
++}
++
++static void
++s45_sent(uint32_t swap,uint64_t before,uint64_t after)
++{
++    if (!swap) { s45_clear(); return; }
++    ++s45.total;
++    ++s45.hist[s45_phase(s45_read_sample(),after)];
++    /* The launch is bracketed by the clock reads immediately before
++     * CTL_FLUSH and after CTL_START. Discard wide spans as timing hits. */
++    bool wide=before>after || after-before>S45_MS/10;
++    if (wide) ++s45.span;
++    if (!s45.pending.mode) return;
++    const S45Plan &p=s45.pending;
++    if (s45.swap==swap && p.mode==s45_select && after>=p.ready) {
++        uint64_t dt=after-p.ready;
++        unsigned us=(unsigned)((dt>19200000ULL ? 19200000ULL : dt)*10/192);
++        if (us>s45.peak) s45.peak=us;
++        s45.cost+=us;
++        if (!wide && s45_aligned(p,after)) ++s45.hit;
++        else {
++            ++s45.late;
++            uint64_t diff=s45_diff(after,p.aim);
++            s45.late_us+=(diff>19200000ULL ? 19200000ULL : diff)*10/192;
++        }
++        if (dt>25*S45_MS) ++s45.watchdog;
++        s45.pending=S45Plan{};
++        s45.swap=0;
++    } else s45_clear();
++}
++static unsigned
++s45_wait(uint64_t now,unsigned spacing)
++{
++    unsigned delay=s45_delay(s45.pending,now,s45_select);
++    if (op2_fb_last_kick && op2_fb_last_kick<=now && now-op2_fb_last_kick<spacing) {
++        unsigned minDelay=sumire_timer_us(op2_fb_last_kick+spacing,now);
++        if (minDelay>delay) delay=minDelay;
++    }
++    return delay;
++}
+ extern "C" void sumire_ui_mode(unsigned command);
+ void sumire_ui_mode(unsigned command)
+ {
+@@ -2080,6 +2481,9 @@
+         /* The USB handler never acquires the surface lock. */
+         __atomic_store_n(&sumire_use_request,command,__ATOMIC_RELEASE);
+         return;
++    case '0': case '1': case '2': case '3': case '4': case '5': case '6':
++        __atomic_store_n(&s45_requests,command,__ATOMIC_RELEASE);
++        return;
+     case 'H': case 'J': case 'K': case 'L': case 'Z': case 'E':
+         __atomic_store_n(&s44_request,command,__ATOMIC_RELEASE);
+         return;
+@@ -2182,7 +2586,9 @@
+ 	AppleCLCD *fb = (AppleCLCD *)owner;
+ 	uint64_t now = mach_absolute_time();
+     if (fb->fLab) {
++        s44.boot=2; /* Only explicit H/J, never repeat the slow boot copy. */
+         s44_tick(fb,now);
++        s45_tick(fb,mach_absolute_time());
+         now=mach_absolute_time();
+         unsigned req=__atomic_exchange_n(&sumire_use_request,0u,__ATOMIC_ACQ_REL);
+         if (req) {
+@@ -2395,7 +2801,7 @@
+         }
+     }
+     if (blank) {
+-        if (fLab) { s44.boot=2; s44_finish(now,2); }
++        if (fLab) { s45_clear(); s44.boot=2; s44_finish(now,2); }
+         sumire_screen[0].swap=sumire_screen[1].swap=0;
+         fFlipPending = fShortHold = fGoodBottom = false;
+         if (fLab) {
+@@ -2424,7 +2830,28 @@
+         if (newer && fPresentNow) fPresentNow->setTimeoutUS(1);
+         return;
+     }
+-    if (asleep) return;
++    if (asleep) { if (fLab) s45_clear(); return; }
++    /* A new swap may arrive while the complete back slot is waiting for
++     * TE. Let the older copied slot launch first. Keep fDirty untouched
++     * until the next normal present path consumes the most recent record. */
++    if (fLab && fFlipPending && s45.pending.mode) {
++        unsigned delay=s45_wait(now,(unsigned)spacing);
++        if (delay && fPresentNow) {
++            fPresentNow->setTimeoutUS(delay);
++            return;
++        }
++        IOLockLock(fLock);
++        bool skip=fPowerOff || fNeedBlank;
++        IOLockUnlock(fLock);
++        if (skip) {
++            s45_clear();
++            if (fPresentNow) fPresentNow->setTimeoutUS(1);
++            return;
++        }
++        flipAndKick();
++        if (!newer) return;
++        now=mach_absolute_time();
++    }
+     if (fFlipPending && fShortHold && !newer && now < fHoldUntil) {
+         if (fPresentNow) fPresentNow->setTimeoutUS((uint32_t)((fHoldUntil - now) * 10 / 192 + 1));
+         return;
+@@ -2470,6 +2897,7 @@
+     if (fFlipPending && fPresentNow) {
+         uint64_t tick = mach_absolute_time();
+         uint64_t due = fShortHold ? fHoldUntil : op2_fb_last_kick + spacing;
++        if (fLab && s45.pending.mode && s45.pending.due>due) due=s45.pending.due;
+         IOLockLock(fLock);
+         bool queued = fDirty || fNeedBlank;
+         IOLockUnlock(fLock);
+@@ -3368,6 +3796,9 @@
+             fEarlyCopy = true;
+             fHoldUntil = mach_absolute_time() + 32 * 19200ULL;
+             fPresentNow->setTimeoutUS(32000);
++        } else if (fLab && fDoubleBuffer && fullGPU && fullFrame && fActivePipe &&
++                   s45_arm(this,mach_absolute_time(),get32(rec,0x40))) {
++            fEarlyCopy=true;
+         }
+         if (fEarlyCopy) {
+             fFlipSwap = get32(rec, 0x40);
+@@ -3411,7 +3842,10 @@
+         sumire_tx_observe(fDsi0,tick,get32(rec,0x40),true);
+     }
+ 		op2_fb_kick_panel(fMdpCtl, fPipeFlushBit);
+-    if (fLab) sumire_tx_observe(fDsi0,op2_fb_last_kick,get32(rec,0x40),false);
++    if (fLab) {
++        s45_sent(get32(rec,0x40),op2_fb_last_kick,mach_absolute_time());
++        sumire_tx_observe(fDsi0,op2_fb_last_kick,get32(rec,0x40),false);
++    }
+         setReadbackSurface(directOK ? s : NULL, directOK ? direct_phys : 0);
+         noteKick(get32(rec, 0x40));
+ 	}
+@@ -3455,7 +3889,10 @@
+         sumire_tx_observe(fDsi0,tick,fFlipSwap,true);
+     }
+ 	op2_fb_kick_panel(fMdpCtl, fPipeFlushBit);
+-    if (fLab) sumire_tx_observe(fDsi0,op2_fb_last_kick,fFlipSwap,false);
++    if (fLab) {
++        s45_sent(fFlipSwap,op2_fb_last_kick,mach_absolute_time());
++        sumire_tx_observe(fDsi0,op2_fb_last_kick,fFlipSwap,false);
++    }
+ 	setReadbackSurface(NULL, 0);
+     if (fFlipSwap) noteKick(fFlipSwap);
+ }
+@@ -3846,6 +4283,7 @@
+             bool change = off != fFB->fPowerOff;
+             if (change) {
+                 fFB->fPowerOff = off;
++                if (fFB->fLab) s45_invalidate();
+                 fFB->fFadeStep = 0;
+                 if (off) {
+                     if (fFB->fDirty) {

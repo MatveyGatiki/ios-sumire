@@ -1,0 +1,33 @@
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -77,10 +77,13 @@
+ {
+ 	static int cached = -1;
+ 	if (cached < 0) {
+-		uint32_t metal_level = 2;
++		/* Default is metal=0. A/B on the phone 2026-12-11, one image, one
++		 * kernel, only this argument changed: metal=2 stalls at 278 presents
++		 * with 176 CA "missing sublayer" warnings and shows only the wallpaper,
++		 * status bar and keyboard; metal=0 presents 1579 frames with zero such
++		 * warnings and the whole UI is visible. */
++		uint32_t metal_level = 0;
+ 		PE_parse_boot_argn("metal", &metal_level, sizeof(metal_level));
+ 		cached = metal_level >= 2;
+ 	}
+ 	return cached != 0;
+ }
+@@ -929,10 +932,11 @@
+ 	 * IOServiceMatching("IOAcceleratorES") and IOServiceMatching("AGXAccelerator").
+ 	 * When boot-arg metal=N is present (e.g. metal=1, metal=2), we set
+ 	 * MetalPluginName and MetalPluginClassName so userland loads OP2Metal.bundle.
+-	 * Default is metal=2 (V17): boot-args are 250 of XNU's 256 bytes and
+-	 * metal= used to sit last, so one added argument silently disabled Metal.
++	 * By default (metal=0), no accelerator is published so CoreAnimation uses
++	 * its native, fully-functional CPU software rasterizer. The Metal path is
++	 * opt-in until OP2Metal stops dropping sublayers.
+ 	 */
+-	uint32_t metal = 2;
++	uint32_t metal = 0;
+ 	PE_parse_boot_argn("metal", &metal, sizeof(metal));
+ 	if (metal > 0) {
+ 		AGXAccelerator *accelerator = OSTypeAlloc(AGXAccelerator);

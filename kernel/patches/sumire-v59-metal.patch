@@ -1,0 +1,76 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -17,6 +17,9 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
++#include <spawn.h>
++#include <sys/wait.h>
++#include <errno.h>
+ #include <mach/mach.h>
+ #include <mach/mach_time.h>
+ #include <pthread.h>
+@@ -559,6 +562,43 @@
+         }
+     });
+ }
++/* One mobile child on the audio test image only. The system launch cache
++ * may not list the new job. Do not start a second probe if launchd did. */
++static void
++s59_audio_child(void)
++{
++    char message[80];
++    uint32_t ready=0;
++    size_t bytes=sizeof(ready);
++    if (sysctlbyname("kern.sumire_tone",&ready,&bytes,NULL,0) || bytes!=sizeof(ready))
++        return;
++    if (getuid()!=501 || geteuid()!=501 || ready!=58) {
++        snprintf(message,sizeof(message),"V59 tone gate=%u mobile=%d",
++                 ready,getuid()==501 && geteuid()==501);
++        kernelLog(message);
++        return;
++    }
++    posix_spawnattr_t attr;
++    int err=posix_spawnattr_init(&attr);
++    pid_t child=0;
++    if (!err) {
++        err=posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT);
++        char *argv[]={"/usr/local/bin/sumiretone",NULL};
++        char *env[]={"HOME=/var/mobile","USER=mobile","LOGNAME=mobile","PATH=/usr/bin:/bin",NULL};
++        if (!err) err=posix_spawn(&child,argv[0],NULL,&attr,argv,env);
++        posix_spawnattr_destroy(&attr);
++    }
++    snprintf(message,sizeof(message),"V59 tone spawn=%d",err);
++    kernelLog(message);
++    if (err) return;
++    int status=0;
++    pid_t got;
++    do { got=waitpid(child,&status,0); } while (got<0 && errno==EINTR);
++    int code=got<0 ? -errno : WIFEXITED(status) ? WEXITSTATUS(status) :
++             WIFSIGNALED(status) ? 128+WTERMSIG(status) : -1;
++    snprintf(message,sizeof(message),"V59 tone exit=%d",code);
++    kernelLog(message);
++}
+ static void
+ sumireAudioSchedule(void)
+ {
+@@ -566,6 +606,10 @@
+     if (!prog || strcmp(prog,"SpringBoard")) return;
+     static dispatch_once_t once;
+     dispatch_once(&once,^{
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,16*NSEC_PER_SEC),
++            dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
++                s59_audio_child();
++            });
+         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC),
+             dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+             @autoreleasepool {
+@@ -609,7 +653,7 @@
+ 	gMtl = d;
+ 	op2_trace("G GPU rendering through op2mtl (%.60s)", M.device_name(d));
+     char version[112];
+-    snprintf(version, sizeof version, "V54 plugin=37 %.24s capture=off pso=64", getprogname());
++    snprintf(version, sizeof version, "V59 plugin=38 %.24s capture=off pso=64", getprogname());
+     kernelLog(version);
+     sumireAudioSchedule();
+ 

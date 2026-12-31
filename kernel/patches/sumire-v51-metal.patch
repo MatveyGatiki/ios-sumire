@@ -1,0 +1,703 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -58,34 +58,9 @@
+ static void kernelLog(const char *line);
+ 
+ 
+-/*
+- * G5a trace: every line goes to the kernel log (OP2GPU kOP2Log -> ramoops; NSLog never reaches it), as
+- * "M <process>: <message>". Deduplicated per process on the message with its digits dropped (pointers,
+- * counters), so each distinct call shape shows once; at most 480 distinct lines per process.
+- */
+-static void
+-op2_log(NSString *format, ...)
+-{
+-	va_list args;
+-	va_start(args, format);
+-	NSString *msg = [[NSString alloc] initWithFormat:format arguments:args];
+-	va_end(args);
+-	const char *m = [msg UTF8String];
+-	uint32_t h = 2166136261u;
+-	for (const char *c = m; *c; c++) {
+-		if ((*c >= '0' && *c <= '9') || *c == 'x') continue;
+-		h = (h ^ (uint8_t)*c) * 16777619u;
+-	}
+-	static uint32_t seen[480];
+-	static unsigned n;
+-	for (unsigned i = 0; i < n; i++)
+-		if (seen[i] == h) return;
+-	if (n >= 480) return;
+-	seen[n++] = h;
+-	char line[128];
+-	snprintf(line, sizeof line, "M %s: %s", getprogname(), m);
+-	kernelLog(line);
+-}
++/* OP2 diagnostics for the fixed-size lab bundle. Keep op2_trace and
++ * per-stage counters. Avoid building NSStrings in draw paths. */
++#define op2_log(...) ((void)0)
+ 
+ /*
+  * G5b trace lines whose numbers matter (pipeline descriptors, bindings, constant buffer bytes): only an exact
+@@ -183,12 +158,12 @@
+ #include <dispatch/dispatch.h>
+ #define S48_NAME "org.oneios.sumire.nullvolume.v49"
+ static int
+-s48_read(uint64_t pair[3])
+-{
+-    size_t n=3*sizeof(uint64_t);
+-    return !sysctlbyname("kern.sumire_click",pair,&n,NULL,0) && n==3*sizeof(uint64_t);
+-}
+-/* Sumire v50, only in SpringBoard, short keys from a verified audio lab.
++s48_read(uint64_t pair[4])
++{
++    size_t n=4*sizeof(uint64_t);
++    return !sysctlbyname("kern.sumire_click",pair,&n,NULL,0) && n==4*sizeof(uint64_t);
++}
++/* Sumire v51, only in SpringBoard, short keys from a verified audio lab.
+  * Resolve selectors by encoding, with no IMP replacements. All AV calls
+  * run on one worker, all SpringBoard UI calls on its main queue. */
+ @protocol S48UI
+@@ -226,7 +201,7 @@
+ static BOOL
+ s48_current(uint64_t key,unsigned expected)
+ {
+-    uint64_t pair[3];
++    uint64_t pair[4];
+     return key && s48_read(pair) && pair[0]==key && pair[1]==expected &&
+         __atomic_load_n(&s48_notice,__ATOMIC_ACQUIRE)<(key>>1);
+ }
+@@ -234,7 +209,7 @@
+ s48_log(uint64_t key,unsigned kind,unsigned level,unsigned code)
+ {
+     char out[120];
+-    snprintf(out,sizeof out,"V50 hud tick=%llu key=%llu kind=%u level=%u code=%u",
++    snprintf(out,sizeof out,"V51 hud tick=%llu key=%llu kind=%u level=%u code=%u",
+         mach_absolute_time(),key>>1,kind,level,code);
+     kernelLog(out);
+ }
+@@ -311,29 +286,71 @@
+ /* Only inside the current, unlocked Control Center. Reuse UIKit's own
+  * slider clip, so its height follows the real value and hit testing stays
+  * with the existing controls. No process-wide accessibility preference. */
+-#import <CoreGraphics/CGGeometry.h>
+-@protocol S50Corners
++#import <CoreGraphics/CoreGraphics.h>
++@protocol S51Layer <NSObject>
+++ (id)layer;
+ @property(nonatomic) CGFloat cornerRadius;
++@property(nonatomic) CGRect frame;
++@property(nonatomic) CGFloat contentsScale;
++@property(nonatomic) id contents;
++- (void)insertSublayer:(id)layer atIndex:(unsigned)index;
+ @end
+ @protocol S50View <NSObject>
+-@property(nonatomic,readonly) id<S50Corners> layer;
++@property(nonatomic,readonly) id<S51Layer> layer;
+ @property(nonatomic,readonly) NSArray *subviews;
+ @property(nonatomic,readonly) id window;
+ @property(nonatomic,readonly,getter=isHidden) BOOL hidden;
+ @property(nonatomic,readonly) CGRect bounds;
+-@property(nonatomic) BOOL clipsToBounds;
+-@property(nonatomic) id backgroundColor;
+ - (BOOL)isDescendantOfView:(id)parent;
+ @end
+ @protocol S50Panel
+ + (id)sharedApplication;
+-+ (id)colorWithWhite:(CGFloat)white alpha:(CGFloat)alpha;
+ - (NSArray *)windows;
+ - (id<S50View>)normalStateBackgroundView;
+ - (id<S50View>)_continuousValueClippingView;
+-- (id)overlayViewController;
+-- (id<S50View>)viewIfLoaded;
+ @end
++
++/* Use an ordinary premultiplied image instead of a composited corner
++ * mask. The slider's existing full-height child moves inside its clip. */
++static BOOL
++s51_paint(id<S50View> target,unsigned kind)
++{
++    CGRect b=target.bounds;
++    double w=b.size.width,h=b.size.height;
++    if (!(w>=8 && w<=360 && h>=8 && h<=360)) return NO;
++    id<S51Layer> layer=objc_getAssociatedObject(target,&s51_paint);
++    if (layer && CGSizeEqualToSize(layer.frame.size,b.size)) return YES;
++    size_t width=(size_t)(w*3+0.5),height=(size_t)(h*3+0.5);
++    CGColorSpaceRef space=CGColorSpaceCreateDeviceRGB();
++    if (!space) return NO;
++    CGContextRef ctx=CGBitmapContextCreate(NULL,width,height,8,0,space,
++        kCGImageAlphaPremultipliedFirst|kCGBitmapByteOrder32Little);
++    CGColorSpaceRelease(space);
++    if (!ctx) return NO;
++    CGFloat radius=MIN(48,MIN(width,height)/2);
++    CGPathRef path=CGPathCreateWithRoundedRect(CGRectMake(0,0,width,height),
++        kind==2 ? width/2. : radius,kind==2 ? height/2. : radius,NULL);
++    if (!path) { CGContextRelease(ctx); return NO; }
++    CGFloat tone=kind==0 ? 0.065 : 1;
++    CGContextSetRGBFillColor(ctx,tone,tone,tone,kind==0 ? 0.69 : kind==1 ? 0.93 : 0.23);
++    CGContextAddPath(ctx,path);
++    CGContextFillPath(ctx);
++    CGPathRelease(path);
++    CGImageRef img=CGBitmapContextCreateImage(ctx);
++    CGContextRelease(ctx);
++    if (!img) return NO;
++    if (!layer) {
++        layer=[(Class<S51Layer>)objc_getClass("CALayer") layer];
++        if (!layer) { CGImageRelease(img); return NO; }
++        [target.layer insertSublayer:layer atIndex:0];
++        objc_setAssociatedObject(target,&s51_paint,layer,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    }
++    layer.frame=b;
++    layer.contentsScale=3;
++    layer.contents=(__bridge id)img;
++    CGImageRelease(img);
++    return YES;
++}
+ 
+ struct s50_tiles {
+     Class module, slider, button;
+@@ -344,21 +361,18 @@
+ {
+     if (!v || depth>30 || s->seen>=1600) return;
+     ++s->seen;
+-    Class<S50Panel> color=(Class<S50Panel>)objc_getClass("UIColor");
+     if ([v isKindOfClass:s->module]) {
+         inside=YES;
+-        ++s->tiles;
+-        if (v.layer.cornerRadius<=0) v.layer.cornerRadius=16;
+-        v.backgroundColor=[color colorWithWhite:0.065 alpha:0.70];
++        if (s51_paint(v,0)) ++s->tiles;
+     } else if (inside && [v isKindOfClass:s->slider]) {
+         ++s->bars;
+         if (S48_CHECK(v,_continuousValueClippingView,"@16@0:8")) {
+             id<S50View> clip=[(id<S50Panel>)v _continuousValueClippingView];
+             if (clip && clip!=v && [clip isDescendantOfView:v]) {
+-                if (v.layer.cornerRadius<=0) v.layer.cornerRadius=16;
+-                v.clipsToBounds=YES;
+-                clip.backgroundColor=[color colorWithWhite:1 alpha:0.91];
+-                ++s->fills;
++                id<S50View> full=clip.subviews.firstObject;
++                if (full && [full isDescendantOfView:clip] &&
++                    CGSizeEqualToSize(full.bounds.size,v.bounds.size) && s51_paint(full,1))
++                    ++s->fills;
+             }
+         }
+     } else if (inside && [v isKindOfClass:s->button] &&
+@@ -367,9 +381,7 @@
+         if (dot && dot!=v && [dot isDescendantOfView:v]) {
+             CGSize d=dot.bounds.size;
+             if (d.width>0 && d.width<=100 && d.height==d.width) {
+-                dot.layer.cornerRadius=d.width*0.5;
+-                dot.backgroundColor=[color colorWithWhite:1 alpha:0.22];
+-                ++s->dots;
++                if (s51_paint(dot,2)) ++s->dots;
+             }
+         }
+     }
+@@ -379,7 +391,7 @@
+ static void
+ s50_after(id<S49Center> cc,id<S49Center> guard,uint64_t stroke)
+ {
+-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,420*NSEC_PER_MSEC),
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,260*NSEC_PER_MSEC),
+         dispatch_get_main_queue(),^{
+         unsigned path=0;
+         struct s50_tiles s={objc_getClass("CCUIContentModuleContainerView"),
+@@ -387,14 +399,7 @@
+         @try {
+             if ([guard isUILocked] || ![cc isVisible] || !s.module ||
+                 mach_absolute_time()-stroke>2400*19200ULL) path=4;
+-            else if (S48_CHECK(cc,overlayViewController,"@16@0:8")) {
+-                id<S50Panel> controller=[(id<S50Panel>)cc overlayViewController];
+-                if (S48_CHECK(controller,viewIfLoaded,"@16@0:8")) {
+-                    id<S50View> root=[controller viewIfLoaded];
+-                    if (root.window) { path=1; s50_visit(root,&s,0,NO); }
+-                }
+-            }
+-            if (!s.tiles && path!=4) {
++            else {
+                 Class<S50Panel> cls=(Class<S50Panel>)objc_getClass("UIApplication");
+                 id<S50Panel> ui=[cls sharedApplication];
+                 Class window=objc_getClass("SBControlCenterWindow");
+@@ -406,7 +411,7 @@
+             }
+         } @catch (__unused NSException *e) { path=3; }
+         char line[128];
+-        snprintf(line,sizeof line,"V50 panel end=%llu path=%u views=%u tiles=%u bars=%u fills=%u dots=%u",
++        snprintf(line,sizeof line,"V51 panel end=%llu path=%u views=%u tiles=%u bars=%u fills=%u dots=%u",
+             stroke,path,s.seen,s.tiles,s.bars,s.fills,s.dots);
+         kernelLog(line);
+     });
+@@ -441,7 +446,7 @@
+     *flags|=8;
+     if (![cc _shouldAllowControlCenterGesture]) return 8;
+     *flags|=16;
+-    uint64_t pair[3];
++    uint64_t pair[4];
+     if (!s48_read(pair) || pair[2]!=stroke || [guard isUILocked] ||
+         ![ui isShowingHomescreen] || [cc isPresentedOrDismissing]) return 9;
+     [cc presentAnimated:YES];
+@@ -459,7 +464,7 @@
+         @try { code=s49_open(stroke,&flags,&edge); }
+         @catch (__unused NSException *e) {}
+         char line[112];
+-        snprintf(line,sizeof line,"V50 center tick=%llu end=%llu edge=%u flags=%u code=%u",
++        snprintf(line,sizeof line,"V51 center tick=%llu end=%llu edge=%u flags=%u code=%u",
+             mach_absolute_time(),stroke,edge,flags,code);
+         kernelLog(line);
+     });
+@@ -496,7 +501,7 @@
+         }
+     }
+     char line[128];
+-    snprintf(line,sizeof line,"V50 av key=%llu route=%u abi=%u ring=%u media=%u cat=%u now=%u us=%llu",
++    snprintf(line,sizeof line,"V51 av key=%llu route=%u abi=%u ring=%u media=%u cat=%u now=%u us=%llu",
+         key>>1,route,get+2u*active,ring,media,cat,current,(mach_absolute_time()-begin)*10/192);
+     kernelLog(line);
+     BOOL same=previous==0 && !route && lastRing==ring && lastMedia==media &&
+@@ -516,17 +521,15 @@
+ s48_next(void)
+ {
+     static uint64_t last,start,done;
+-    static unsigned keys;
+-    static id observer;
+-    uint64_t pair[3], now=mach_absolute_time();
+-    if (!s48_read(pair)) { kernelLog("V50 click unavailable"); return; }
++    uint64_t pair[4], now=mach_absolute_time();
++    if (!s48_read(pair)) { kernelLog("V51 click unavailable"); return; }
+     if (start && pair[2]>start) s49_checkStroke(pair[2],now);
+     if (!start) {
+         start=now;
+         int t=-1;
+         if (notify_register_check(S48_NAME,&t)==0) s48_token=t;
+-        kernelLog(s48_token>=0 ? "V50 click ready" : "V50 click notify_error");
+-        observer=[[NSNotificationCenter defaultCenter] addObserverForName:
++        kernelLog(s48_token>=0 ? "V51 click ready" : "V51 click notify_error");
++        (void)[[NSNotificationCenter defaultCenter] addObserverForName:
+             @"AVSystemController_SystemVolumeDidChangeNotification"
+             object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+                 __atomic_store_n(&s48_notice,mach_absolute_time(),__ATOMIC_RELEASE);
+@@ -534,9 +537,8 @@
+         s48_probe(0);
+     } else if (pair[0] && (pair[0]>>1)>start) {
+         uint64_t key=pair[0],age=now-(key>>1);
+-        if (keys<64 && key!=last && age>=60*19200ULL && age<=520*19200ULL) {
++        if (key!=last && age>=60*19200ULL && age<=520*19200ULL) {
+             last=key;
+-            ++keys;
+             if (!s48_probe(key)) done=key;
+         } else if (key==last && key!=done && pair[1]<=1000) {
+             done=key;
+@@ -546,18 +548,14 @@
+             s48_log(key,0,1001,15);
+         }
+     }
+-    if (now-start>=300*19200000ULL || (keys>=64 && (last==done || pair[0]!=last))) {
+-        [[NSNotificationCenter defaultCenter] removeObserver:observer];
+-        observer=nil;
+-        kernelLog("V50 click end");
+-        return;
+-    }
+-    unsigned delay=last && last!=done && pair[0]==last ? 8 : 24;
++    /* Single rescheduling chain per SpringBoard. Recheck sooner when the
++     * silent driver's readback is pending. Back off with the screen blank. */
++    unsigned delay=pair[3] ? 250 : last && last!=done && pair[0]==last ? 8 : 24;
+     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay*NSEC_PER_MSEC),
+         dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+         @autoreleasepool {
+             @try { s48_next(); }
+-            @catch (__unused NSException *e) { kernelLog("V50 click exception"); }
++            @catch (__unused NSException *e) { kernelLog("V51 click exception"); }
+         }
+     });
+ }
+@@ -572,7 +570,7 @@
+             dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+             @autoreleasepool {
+                 @try { s48_next(); }
+-                @catch (__unused NSException *e) { kernelLog("V50 click exception"); }
++                @catch (__unused NSException *e) { kernelLog("V51 click exception"); }
+             }
+         });
+     });
+@@ -611,13 +609,9 @@
+ 	gMtl = d;
+ 	op2_trace("G GPU rendering through op2mtl (%.60s)", M.device_name(d));
+     char version[112];
+-    snprintf(version, sizeof version, "V50 plugin=33 %.24s capture=off pso=64", getprogname());
++    snprintf(version, sizeof version, "V51 plugin=34 %.24s capture=off pso=64", getprogname());
+     kernelLog(version);
+     sumireAudioSchedule();
+-	/* where the code is in this process, so a crash's pc can be found in the unstripped builds (atos -l) */
+-	Dl_info a, b;
+-	if (dladdr((const void *)M.version, &a) && dladdr((const void *)&mtlOpen, &b))
+-		op2_trace("G images: op2mtl.dylib at %p, OP2Metal at %p", a.dli_fbase, b.dli_fbase);
+ 
+ }
+ 
+@@ -714,11 +708,9 @@
+ static void
+ deviceForwardInvocation(id self, SEL _cmd, NSInvocation *invocation)
+ {
+-	SEL sel = [invocation selector];
+ 	NSMethodSignature *sig = [invocation methodSignature];
+ 	NSUInteger retLen = [sig methodReturnLength];
+ 
+-	op2_log(@"unimpl -[%s %s] ret %lu", object_getClassName(self), sel_getName(sel), (unsigned long)retLen);
+ 
+ 	if (retLen > 0) {
+ 		void *zeroBuffer = calloc(1, retLen);
+@@ -2845,52 +2837,6 @@
+ 	pthread_mutex_unlock(&gPassLock);
+ }
+ 
+-/*
+- * newTextureLayoutWithDescriptor:isHeapOrBufferBacked: (rounds fable-30/31: SpringBoard calls it, our forwarder answered
+- * nil, and SpringBoard crashed on a NULL right after preparing a full-screen wallpaper surface). A layout object that
+- * answers what Apple's would: the bytes the texture takes, its alignment and row pitch. Anything else it is asked goes
+- * to the forwarder (zero, and an `unimpl -[OP2MetalTextureLayout ...]` line), so a missing answer shows by name.
+- */
+-static Class gLayoutClass;
+-struct op2_layout { NSUInteger size, align, bpr; };
+-
+-static void layoutFree(void *s) { free(s); }
+-static void layoutDealloc(__unsafe_unretained id self, SEL _cmd) { deallocWith(self, _cmd, gLayoutClass, layoutFree); }
+-static struct op2_layout *layoutOf(id self) { void **slot = stateOf(self); return slot ? (struct op2_layout *)*slot : NULL; }
+-static NSUInteger layoutSize(id self, __unused SEL _cmd) { struct op2_layout *l = layoutOf(self); return l ? l->size : 0; }
+-static NSUInteger layoutAlign(id self, __unused SEL _cmd) { struct op2_layout *l = layoutOf(self); return l ? l->align : 16384; }
+-static NSUInteger layoutBpr(id self, __unused SEL _cmd) { struct op2_layout *l = layoutOf(self); return l ? l->bpr : 0; }
+-
+-OP2_RETURNS_RETAINED static id
+-deviceNewTextureLayout(__unused id self, __unused SEL _cmd, MTLTextureDescriptor *d, __unused BOOL heapOrBuffer)
+-{
+-	if (!gLayoutClass || !d)
+-		return nil;
+-	id o = [[gLayoutClass alloc] init];
+-	struct op2_layout *l = calloc(1, sizeof *l);
+-	void **slot = stateOf(o);
+-	if (!l || !slot) {
+-		free(l);
+-		return o;
+-	}
+-	unsigned bw, bh, bb;
+-	formatBlock(d.pixelFormat, &bw, &bh, &bb);
+-	NSUInteger w = d.width ? d.width : 1, h = d.height ? d.height : 1, levels = d.mipmapLevelCount ? d.mipmapLevelCount : 1;
+-	NSUInteger layers = (d.arrayLength ? d.arrayLength : 1) * (d.textureType == MTLTextureTypeCube ? 6 : 1) *
+-	                    (d.depth ? d.depth : 1);
+-	l->bpr = (((w + bw - 1) / bw) * bb + 63) & ~(NSUInteger)63;
+-	NSUInteger total = 0;
+-	for (NSUInteger m = 0; m < levels; m++) {
+-		NSUInteger mw = MAX(w >> m, 1), mh = MAX(h >> m, 1);
+-		NSUInteger rb = (((mw + bw - 1) / bw) * bb + 63) & ~(NSUInteger)63;
+-		total += rb * ((mh + bh - 1) / bh);
+-	}
+-	l->align = 16384;
+-	l->size = ((total * layers) + 16383) & ~(NSUInteger)16383;
+-	*slot = l;
+-	return o;
+-}
+-
+ /* ---- Device Property Providers ---- */
+ static id
+ deviceName(__unused id self, __unused SEL _cmd)
+@@ -3114,158 +3060,112 @@
+ 	char args[1024] = "";
+ 	size_t size = sizeof(args) - 1;
+ 	const char *prog = getprogname();
+-	int level = 1;
+-
+-	if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0) {
+-		const char *at = strstr(args, "metal=");
+-		if (at != NULL) {
+-			/*
+-			 * The cmdline has no room for more arguments, so metal= carries the A/B switches too: the level is the
+-			 * last digit, the digits before it are flags for op2mtl (the kernel only tests metal >= 2):
+-			 *   metal=2   compositor on the GPU          metal=12  the same without framebuffer fetch
+-			 *   metal=22  16-bit varyings left 16-bit    metal=32  both
+-			 *   metal=42  framebuffer fetch through a shadow copy (the fable-16/17 way) instead of in place
+-			 */
+-			int v = atoi(at + 6);
+-			level = v % 10;
+-			if ((v / 10) & 1)
+-				setenv("OP2MTL_NOFBFETCH", "1", 1);
+-			if ((v / 10) & 2)
+-				setenv("OP2MTL_F16VARY", "1", 1);
+-			if ((v / 10) & 4)   /* metal=42: framebuffer fetch through a shadow copy instead of in place */
+-				setenv("OP2MTL_FBCOPY", "1", 1);
+-
+-		}
+-	}
+-
+-	if (prog == NULL) {
+-		return NO;
+-	}
+-
+-	/*
+-	 * Level policy:
+-	 *   metal=0: disabled
+-	 *   metal=1: metal_test only
+-	 *   metal=2: the compositor (backboardd) on the GPU, plus the test tools; SpringBoard and apps see no Metal device
+-	 *            and draw with the CPU as on a CPU boot (G5b round 12: with Metal in SpringBoard too, pages did not
+-	 *            snap and no app launched, while CPU boots launch Settings; this is the A/B, and the shape the other
+-	 *            ports run in)
+-	 *   metal=3: every process (SpringBoard and apps too)
+-	 */
+-	if (level <= 0) {
+-		return NO;
+-	}
+-	if (level == 1 && strcmp(prog, "metal_test") != 0 && strcmp(prog, "tzinit") != 0) {
+-		return NO;
+-	}
+-	if (level == 2 && strcmp(prog, "backboardd") != 0 && strcmp(prog, "metal_test") != 0 &&
+-	    strcmp(prog, "tzinit") != 0) {
+-		return NO;
+-	}
+-	/* WebKit's web content process renders with the CPU: its CoreAnimation nests passes across threads,
+-	 * which our single op2mtl context cannot do (deadlocked: Safari showed white pages). */
+-	if (level >= 3 && strcmp(prog, "com.apple.WebKit.WebContent") == 0) {
+-		op2_log(@"Process %s kept on the CPU (nested passes across threads)", prog);
+-		return NO;
+-	}
+-	/* mediaserverd's video processors (HDR.videoprocessor and friends) use Metal paths and GPU user-client
+-	 * selectors the shim does not have: bus error / abort at startup (2026-11-17). Video there stays on the CPU. */
+-	if (level >= 3 && strcmp(prog, "mediaserverd") == 0) {
+-		op2_log(@"Process %s kept on the CPU (video processors need more than the shim)", prog);
+-		return NO;
+-	}
+-	if (level >= 2) {
+-		return YES;
+-	}
+-
+-	/* Check OP2Metal.clients file */
+-	Dl_info info;
+-	if (dladdr((const void *)&shownToThisProcess, &info) != 0 && info.dli_fname != NULL) {
+-		char path[1024];
+-		strlcpy(path, info.dli_fname, sizeof(path));
+-		char *slash = strrchr(path, '/');
+-		if (slash != NULL) {
+-			*slash = '\0';
+-			slash = strrchr(path, '/');
+-			if (slash != NULL) {
+-				strlcpy(slash + 1, "OP2Metal.clients", sizeof(path) - (size_t)(slash + 1 - path));
+-				FILE *f = fopen(path, "r");
+-				if (f != NULL) {
+-					char line[256];
+-					while (fgets(line, sizeof(line), f) != NULL) {
+-						line[strcspn(line, " \t\r\n#")] = '\0';
+-						if (strcmp(line, "*") == 0 || (line[0] != '\0' && strcmp(line, prog) == 0)) {
+-							fclose(f);
+-							op2_log(@"Process %s permitted by OP2Metal.clients", prog);
+-							return YES;
+-						}
+-					}
+-					fclose(f);
+-				}
+-			}
+-		}
+-	}
+-
+-	if (level == 2) {
+-		return YES;
+-	}
+-
+-	op2_log(@"Process %s not shown OP2MetalDevice (metal=%d)", prog, level);
+-	return NO;
+-}
+-
+-/* Uncaught Objective-C exceptions: frames only. */
+-static void
+-crashLine(const char *fmt, ...)
+-{
+-	char line[128];
+-	int k = snprintf(line, sizeof line, "C %s: ", getprogname());
+-	va_list ap;
+-	va_start(ap, fmt);
+-	vsnprintf(line + k, sizeof line - (size_t)k, fmt, ap);
+-	va_end(ap);
+-	kernelLog(line);
+-}
+-
+-static void
+-crashFrames(void *const *pcs, int n)
+-{
+-	for (int i = 0; i < n; i++) {
+-		Dl_info d = {0};
+-		if (dladdr(pcs[i], &d) && d.dli_fname) {
+-			const char *img = strrchr(d.dli_fname, '/');
+-			crashLine("#%d %s+0x%lx %s", i, img ? img + 1 : d.dli_fname,
+-			          (unsigned long)((uintptr_t)pcs[i] - (uintptr_t)d.dli_fbase), d.dli_sname ? d.dli_sname : "");
+-		} else {
+-			crashLine("#%d %p", i, pcs[i]);
+-		}
+-	}
+-}
+-
+-static NSUncaughtExceptionHandler *gPrevExceptionHandler;
+-static void
+-crashException(NSException *e)
+-{
+-	NSArray *rets = [e callStackReturnAddresses];
+-	void *pcs[48];
+-	int n = 0;
+-	for (NSNumber *a in rets) {
+-		if (n >= 48)
+-			break;
+-		pcs[n++] = (void *)(uintptr_t)[a unsignedLongLongValue];
+-	}
+-	crashFrames(pcs, n);
+-	if (gPrevExceptionHandler)
+-		gPrevExceptionHandler(e);
+-}
+-
+-static void
+-installCrashReports(void)
+-{
+-	gPrevExceptionHandler = NSGetUncaughtExceptionHandler();
+-	NSSetUncaughtExceptionHandler(crashException);
+-}
+-
++    if (!prog || sysctlbyname("kern.bootargs",args,&size,NULL,0) ||
++        !size || size>sizeof(args)-1) return NO;
++    const char *at=strstr(args,"metal=");
++    if (!at || (at>args && at[-1]!=' ') || at[6]!='3' ||
++        (at[7] && at[7]!=' ')) return NO;
++    return strcmp(prog,"com.apple.WebKit.WebContent") && strcmp(prog,"mediaserverd");
++}
++
++/* 16H81 Settings, verified volatile profile. The standard Stills grid
++ * only consumes bundled wallpapers. No Photos assets or permission changes. */
++@protocol S51Stills <NSObject>
+++ (id)alloc;
+++ (id)mainScreen;
++- (CGRect)_referenceBounds;
++- (id)initWithScreenReferenceSize:(CGSize)size;
++- (NSArray *)wallpaperItemsOfType:(NSInteger)kind;
++- (id)initWithWallpaperItems:(NSArray *)items;
++- (id)navigationController;
++- (id)topViewController;
++- (void)setTitle:(NSString *)title;
++- (void)pushViewController:(id)vc animated:(BOOL)animated;
++@end
++
++static BOOL
++s51_method(Class cls,SEL sel,const char *encoding)
++{
++    Method m=class_getInstanceMethod(cls,sel);
++    return m && !strcmp(method_getTypeEncoding(m),encoding);
++}
++static void
++s51_grid(id<S51Stills> sender, __unused SEL cmd)
++{
++    unsigned state=0,count=0;
++    @try {
++        id<S51Stills> nav=[sender navigationController];
++        Class<S51Stills> screen=(Class<S51Stills>)objc_getClass("UIScreen");
++        Class<S51Stills> importer=(Class<S51Stills>)objc_getClass("WallpaperItemImporter");
++        Class<S51Stills> grid=(Class<S51Stills>)objc_getClass("WallpaperGridViewController");
++        if (![NSThread isMainThread] || !nav || [nav topViewController]!=sender) return;
++        id<S51Stills> display=[screen mainScreen];
++        if (!S48_CHECK(display,_referenceBounds,"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8")) return;
++        CGSize size=[display _referenceBounds].size;
++        if (!(size.width>0 && size.width<2048 && size.height>0 && size.height<4096)) return;
++        state=1;
++        id<S51Stills> source=[(id<S51Stills>)[importer alloc] initWithScreenReferenceSize:size];
++        NSArray *items=[source wallpaperItemsOfType:1];
++        if ([items isKindOfClass:NSArray.class] && items.count && items.count<=128) {
++            count=(unsigned)items.count;
++            state=2;
++            id<S51Stills> vc=[(id<S51Stills>)[grid alloc] initWithWallpaperItems:items];
++            if (vc && [nav topViewController]==sender) {
++                [vc setTitle:[[NSBundle bundleForClass:(Class)grid]
++                    localizedStringForKey:@"MAGIC_WALLPAPER_STILLS" value:@"Stills" table:nil]];
++                [nav pushViewController:vc animated:YES];
++                state=[nav topViewController]==vc ? 3 : 4;
++            }
++        }
++    } @catch (__unused NSException *e) { state=5; }
++    char line[80];
++    snprintf(line,sizeof line,"V51 stills grid=%u count=%u",state,count);
++    kernelLog(line);
++}
++
++static BOOL
++s51_install(void)
++{
++    Class cls=objc_lookUpClass("WallpaperController");
++    Class importer=objc_lookUpClass("WallpaperItemImporter");
++    Class grid=objc_lookUpClass("WallpaperGridViewController");
++    SEL sel=sel_registerName("_pushAlbumListTableViewController");
++    if (!cls || !importer || !grid || !s51_method(cls,sel,"v16@0:8") ||
++        !s51_method(importer,@selector(initWithScreenReferenceSize:),"@32@0:8{CGSize=dd}16") ||
++        !s51_method(importer,@selector(wallpaperItemsOfType:),"@24@0:8q16") ||
++        !s51_method(grid,@selector(initWithWallpaperItems:),"@24@0:8@16")) return NO;
++    Method method=class_getInstanceMethod(cls,sel);
++    if (class_getInstanceMethod(class_getSuperclass(cls),sel)==method) return NO;
++    if (method_getImplementation(method)!=(IMP)s51_grid) {
++        method_setImplementation(method,(IMP)s51_grid);
++        kernelLog("V51 stills installed");
++    }
++    return YES;
++}
++static void
++s51_settings(void)
++{
++    const char *p=getprogname();
++    if (!p || strcmp(p,"Preferences")) return;
++    dispatch_async(dispatch_get_main_queue(),^{
++        uint32_t v=0;
++        size_t n=sizeof(v);
++        if (sysctlbyname("kern.sumire_stills",&v,&n,NULL,0) || n!=sizeof(v) || v!=51) return;
++        if (s51_install()) return;
++        static id observer;
++        NSNotificationCenter *nc=[NSNotificationCenter defaultCenter];
++        observer=[nc addObserverForName:NSBundleDidLoadNotification object:nil
++            queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *note){
++                if (s51_install() && observer) {
++                    [[NSNotificationCenter defaultCenter] removeObserver:observer];
++                    observer=nil;
++                }
++            }];
++        kernelLog("V51 stills waiting");
++    });
++}
++
++/* Preferences crash frames are captured by XNU. */
+ /*
+  * HomeButtonType 2 on an iPhone 6 Plus (round fable-34): Control Center's status bar asks UIKit's status-bar visual
+  * provider for the regions of a part only the iPhone X layout has (-regionIdentifiersForPartWithIdentifier:, nil on
+@@ -3336,7 +3236,7 @@
+ 	if (!shownToThisProcess()) {
+ 		return;
+ 	}
+-	installCrashReports();
++    s51_settings();
+ 	installHomeGestureFixes();
+ 
+ 	gBaseDevice = objc_getClass("MTLIOAccelDevice");
+@@ -3608,27 +3508,6 @@
+ 		class_addMethod(device, sel_registerName("newSamplerStateWithDescriptor:"), (IMP)deviceNewSampler, "@@:@");
+ 	}
+ 	installFCHooks();
+-	gLayoutClass = makeCustomClass("OP2MetalTextureLayout", "NSObject", NULL, (IMP)layoutDealloc);
+-	if (gLayoutClass) {
+-		const char *sizes[] = { "size", "allocatedSize", "sizeInBytes", "totalSize", "byteSize" };
+-		for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; i++)
+-			class_addMethod(gLayoutClass, sel_registerName(sizes[i]), (IMP)layoutSize, "Q@:");
+-		class_addMethod(gLayoutClass, sel_registerName("alignment"), (IMP)layoutAlign, "Q@:");
+-		class_addMethod(gLayoutClass, sel_registerName("bytesPerRow"), (IMP)layoutBpr, "Q@:");
+-		class_addMethod(gLayoutClass, sel_registerName("rowBytes"), (IMP)layoutBpr, "Q@:");
+-		objc_registerClassPair(gLayoutClass);
+-		/*
+-		 * OFF (round fable-32): answering made SpringBoard build its 648x648 ASTC dock material through the layout
+-		 * (watermark, copyFromLinearBytes:...toTextureMemory:..., finalizeTextureMemory:, none of them here) and the
+-		 * dock came out black; nil sends it down the plain-texture path that worked. The Wallpaper crash it was meant
+-		 * to fix was IOSurfaceCopyAllValues answering NULL (kernel OP2Surface sel 9/10). Boot-arg-free switch: the
+-		 * environment, OP2METAL_TEXLAYOUT=1.
+-		 */
+-		if (getenv("OP2METAL_TEXLAYOUT"))
+-			class_addMethod(device, sel_registerName("newTextureLayoutWithDescriptor:isHeapOrBufferBacked:"),
+-			                (IMP)deviceNewTextureLayout, "@@:@B");
+-	}
+-
+ 	/* Descriptor Stubs */
+ 	for (unsigned i = 0; i < STUB_COUNT; i++) {
+ 		gStubClass[i] = makeCustomClass(gStubSpecs[i].cls, gStubSpecs[i].base, gStubSpecs[i].protocol, NULL);

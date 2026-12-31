@@ -1,0 +1,26 @@
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -2396,7 +2396,22 @@
+ 	}
+ out:
+ #if defined(ARM64_BOARD_SUMIRE)
+-	/* Result codes only, from framework lookups by tccd or the process
++	/* Коды завершения штатных запросов, без чтения содержимого. */
++    if (pt && (forself || !strcmp(current_proc()->p_comm,"tccd"))) {
++        unsigned target = !strcmp(pt->p_comm,"Contacts") ? 0 :
++            !strcmp(pt->p_comm,"contactsd") ? 1 : !strcmp(pt->p_comm,"MobileSlideShow") ? 2 :
++            !strcmp(pt->p_comm,"PhotosWidget") ? 3 : 4;
++        unsigned kind=ops==CS_OPS_ENTITLEMENTS_BLOB ? 0 : ops==CS_OPS_STATUS ? 1 :
++            ops==CS_OPS_IDENTITY ? 2 : 3;
++        extern bool sumire_audio_lab_enabled(void);
++        if (target<4 && kind<3 && sumire_audio_lab_enabled()) {
++            static unsigned observed[4][2][3][3];
++            unsigned outcome=error==0 ? 0 : error==ERANGE ? 1 : 2;
++            if (__atomic_fetch_add(&observed[target][!forself][kind][outcome],1u,__ATOMIC_RELAXED)<4)
++                printf("Sumire v70 request app=%u service=%u kind=%u err=%d\n",target,!forself,kind,error);
++        }
++    }
++    /* Result codes only, from framework lookups by tccd or the process
+ 	 * itself. Preserve identity, validation and policy decisions. */
+ 	if (pt && (forself || !strcmp(current_proc()->p_comm,"tccd")) &&
+ 	    (!strcmp(pt->p_comm,"MobileSlideShow") || !strcmp(pt->p_comm,"assetsd"))) {

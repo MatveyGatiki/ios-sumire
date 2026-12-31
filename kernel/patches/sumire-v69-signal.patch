@@ -1,0 +1,26 @@
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -3257,19 +3257,10 @@
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
+         extern bool sumire_audio_lab_enabled(void);
+-        extern void sumire_ui_abort(unsigned kind);
+-        if ((signum & ~WCOREFLAG)==SIGABRT && sumire_audio_lab_enabled()) {
+-            if (!strcmp(p->p_comm,"Preferences")) sumire_ui_abort(0);
+-            else if (!strcmp(p->p_comm,"SpringBoard")) sumire_ui_abort(1);
+-            else if (!strcmp(p->p_comm,"MobileSlideShow")) sumire_ui_abort(2);
+-            else if (!strcmp(p->p_comm,"assetsd")) sumire_ui_abort(3);
+-            else if (!strcmp(p->p_comm,"mediaserverd")) sumire_ui_abort(4);
+-            else if (!strcmp(p->p_comm,"PhotosWidget")) sumire_ui_abort(5);
+-            else if (!strcmp(p->p_comm,"itunescloudd")) sumire_ui_abort(6);
+-            else if (!strcmp(p->p_comm,"Calculator")) sumire_ui_abort(7);
+-            else if (!strcmp(p->p_comm,"Contacts")) sumire_ui_abort(8);
+-            else if (!strcmp(p->p_comm,"Stocks")) sumire_ui_abort(9);
+-        }
++        extern void sumire_ui_fault(const char *,int,unsigned);
++        unsigned fault=(unsigned)(signum & ~WCOREFLAG);
++        if ((fault==SIGABRT || fault==SIGSEGV || fault==SIGBUS) && sumire_audio_lab_enabled())
++            sumire_ui_fault(p->p_comm,p->p_pid,fault);
+ 		extern int sumire_service_trace;
+ 		extern void sumire_stack_task(task_t task, const char *name, int pid);
+ 		if (sumire_service_trace && (signum & ~WCOREFLAG) == SIGABRT &&

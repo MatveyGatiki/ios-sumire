@@ -1,0 +1,90 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -163,7 +163,7 @@
+     size_t n=4*sizeof(uint64_t);
+     return !sysctlbyname("kern.sumire_click",pair,&n,NULL,0) && n==4*sizeof(uint64_t);
+ }
+-/* Sumire v53, only in SpringBoard, short keys from a verified audio lab.
++/* Sumire v54, only in SpringBoard, short keys from a verified audio lab.
+  * Resolve selectors by encoding, with no IMP replacements. All AV calls
+  * run on one worker, all SpringBoard UI calls on its main queue. */
+ @protocol S48UI
+@@ -209,7 +209,7 @@
+ s48_log(uint64_t key,unsigned kind,unsigned level,unsigned code)
+ {
+     char out[120];
+-    snprintf(out,sizeof out,"V53 hud tick=%llu key=%llu kind=%u level=%u code=%u",
++    snprintf(out,sizeof out,"V54 hud tick=%llu key=%llu kind=%u level=%u code=%u",
+         mach_absolute_time(),key>>1,kind,level,code);
+     kernelLog(out);
+ }
+@@ -411,7 +411,7 @@
+             }
+         } @catch (__unused NSException *e) { path=3; }
+         char line[128];
+-        snprintf(line,sizeof line,"V53 panel end=%llu path=%u views=%u tiles=%u bars=%u fills=%u dots=%u",
++        snprintf(line,sizeof line,"V54 panel end=%llu path=%u views=%u tiles=%u bars=%u fills=%u dots=%u",
+             stroke,path,s.seen,s.tiles,s.bars,s.fills,s.dots);
+         kernelLog(line);
+     });
+@@ -464,7 +464,7 @@
+         @try { code=s49_open(stroke,&flags,&edge); }
+         @catch (__unused NSException *e) {}
+         char line[112];
+-        snprintf(line,sizeof line,"V53 center tick=%llu end=%llu edge=%u flags=%u code=%u",
++        snprintf(line,sizeof line,"V54 center tick=%llu end=%llu edge=%u flags=%u code=%u",
+             mach_absolute_time(),stroke,edge,flags,code);
+         kernelLog(line);
+     });
+@@ -501,7 +501,7 @@
+         }
+     }
+     char line[128];
+-    snprintf(line,sizeof line,"V53 av key=%llu route=%u abi=%u ring=%u media=%u cat=%u now=%u us=%llu",
++    snprintf(line,sizeof line,"V54 av key=%llu route=%u abi=%u ring=%u media=%u cat=%u now=%u us=%llu",
+         key>>1,route,get+2u*active,ring,media,cat,current,(mach_absolute_time()-begin)*10/192);
+     kernelLog(line);
+     BOOL same=previous==0 && !route && lastRing==ring && lastMedia==media &&
+@@ -522,13 +522,13 @@
+ {
+     static uint64_t last,start,done;
+     uint64_t pair[4], now=mach_absolute_time();
+-    if (!s48_read(pair)) { kernelLog("V53 click unavailable"); return; }
++    if (!s48_read(pair)) { kernelLog("V54 click unavailable"); return; }
+     if (start && pair[2]>start) s49_checkStroke(pair[2],now);
+     if (!start) {
+         start=now;
+         int t=-1;
+         if (notify_register_check(S48_NAME,&t)==0) s48_token=t;
+-        kernelLog(s48_token>=0 ? "V53 click ready" : "V53 click notify_error");
++        kernelLog(s48_token>=0 ? "V54 click ready" : "V54 click notify_error");
+         (void)[[NSNotificationCenter defaultCenter] addObserverForName:
+             @"AVSystemController_SystemVolumeDidChangeNotification"
+             object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+@@ -555,7 +555,7 @@
+         dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+         @autoreleasepool {
+             @try { s48_next(); }
+-            @catch (__unused NSException *e) { kernelLog("V53 click exception"); }
++            @catch (__unused NSException *e) { kernelLog("V54 click exception"); }
+         }
+     });
+ }
+@@ -570,7 +570,7 @@
+             dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+             @autoreleasepool {
+                 @try { s48_next(); }
+-                @catch (__unused NSException *e) { kernelLog("V53 click exception"); }
++                @catch (__unused NSException *e) { kernelLog("V54 click exception"); }
+             }
+         });
+     });
+@@ -609,7 +609,7 @@
+ 	gMtl = d;
+ 	op2_trace("G GPU rendering through op2mtl (%.60s)", M.device_name(d));
+     char version[112];
+-    snprintf(version, sizeof version, "V53 plugin=36 %.24s capture=off pso=64", getprogname());
++    snprintf(version, sizeof version, "V54 plugin=37 %.24s capture=off pso=64", getprogname());
+     kernelLog(version);
+     sumireAudioSchedule();
+ 

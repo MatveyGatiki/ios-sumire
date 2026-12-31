@@ -1,0 +1,133 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -520,12 +520,14 @@
+     } else s48_log(key,0,1001,14);
+     return NO;
+ }
++static void s64_homeWake(void);
+ static void
+ s48_next(void)
+ {
+     static uint64_t last,start,done;
+     uint64_t pair[4], now=mach_absolute_time();
+     if (!s48_read(pair)) { kernelLog("V54 click unavailable"); return; }
++    if (!pair[3]) s64_homeWake();
+     if (start && pair[2]>start) s49_checkStroke(pair[2],now);
+     if (!start) {
+         start=now;
+@@ -720,7 +722,7 @@
+     }
+     return nil;
+ }
+-/* Read only the registration flags of two specific stock applications.
++/* Read only the registration flags of three specific stock applications.
+  * The container is never opened. No URLs or user data are logged. */
+ static void s62_registration(void)
+ {
+@@ -730,7 +732,7 @@
+         return;
+     }
+     unsigned n=0;
+-    for (NSString *key in @[@"com.apple.mobileslideshow",@"com.apple.Preferences"]) {
++    for (NSString *key in @[@"com.apple.mobileslideshow",@"com.apple.Preferences",@"com.apple.camera"]) {
+         @try {
+             id<S62UI> p=[c applicationProxyForIdentifier:key];
+             BOOL abi=S48_CHECK(p,isInstalled,"B16@0:8") && S48_CHECK(p,isPlaceholder,"B16@0:8") &&
+@@ -808,29 +810,38 @@
+     return placed ? 0 : 5;
+ }
+ 
+-static void s62_home(unsigned attempt)
++/* The main queue owns cursor and the icon model. On screen blank it
++ * hands one pending wakeup to the existing volume poller. */
++static unsigned s64_parked;
++
++static void s62_home(unsigned resumed)
+ {
+     static unsigned cursor,stats[6];
+     @autoreleasepool {
+         @try {
+             uint64_t state[4];
+             if (getuid()!=501 || geteuid()!=501 || !s48_read(state)) return;
+-            if (!attempt) {
+-                kernelLog("V63 home begin");
++            if (!resumed) {
++                kernelLog("V64 home begin");
+                 dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+                     @autoreleasepool { s62_registration(); }
+                 });
++            }
++            if (state[3]) {
++                kernelLog("V64 home asleep");
++                __atomic_store_n(&s64_parked,1u,__ATOMIC_RELEASE);
++                return;
+             }
+             Class<S62UI> cls=(Class<S62UI>)objc_getClass("SBIconController");
+             id<S62UI> ui=[cls sharedInstanceIfExists],model=[ui model],root=[model rootFolder];
+             id<S49Center> sb=[(Class<S49Center>)objc_getClass("SpringBoard") sharedApplication];
+             id<S49Center> lock=[(Class<S49Center>)objc_getClass("SBLockScreenManager") sharedInstance];
+-            BOOL active=!state[3] && root && lock && ![lock isUILocked] && [sb isShowingHomescreen] &&
++            BOOL active=root && lock && ![lock isUILocked] && [sb isShowingHomescreen] &&
+                 ![ui isEditing] && ![ui hasOpenFolder] && ![ui hasAnimatingFolder] &&
+                 ![ui isIconDragging] && ![ui isRootFolderScrolling];
+             if (active) {
+                 if ([ui hasRestrictedEnforcedLayout] || !s62_ready(ui,model,root)) {
+-                    kernelLog("V63 home unavailable");
++                    kernelLog("V64 home unavailable");
+                     return;
+                 }
+                 NSArray *names=[@"Music FaceTime MobileCal MobileMail Maps Weather MobileNotes Reminders Stocks News AppleTV MobileStore Books Home Tips Podcasts FindMyFriends Contacts Files Bridge VoiceMemos Compass Calculator Fitness" componentsSeparatedByString:@" "];
+@@ -839,27 +850,36 @@
+                 ++stats[status];
+                 if (status>1) {
+                     char msg[70];
+-                    snprintf(msg,sizeof msg,"V63 home slot=%u status=%u",cursor,status);
++                    snprintf(msg,sizeof msg,"V64 home slot=%u status=%u",cursor,status);
+                     kernelLog(msg);
+                 }
+                 if (cursor==names.count) {
+                     char msg[120];
+-                    snprintf(msg,sizeof msg,"V63 home placed=%u existing=%u missing=%u artwork=%u refused=%u rollback=%u",
++                    snprintf(msg,sizeof msg,"V64 home placed=%u existing=%u missing=%u artwork=%u refused=%u rollback=%u",
+                         stats[0],stats[1],stats[2],stats[3],stats[4],stats[5]);
+                     kernelLog(msg);
+                     return;
+                 }
+             }
+-            if (attempt<145) {
+-                unsigned ms=active ? 75 : 1000;
+-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,ms*NSEC_PER_MSEC),
+-                    dispatch_get_main_queue(),^{ s62_home(attempt+1); });
+-            } else kernelLog("V63 home timeout");
++            unsigned ms=active ? 75 : 500;
++            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,ms*NSEC_PER_MSEC),
++                dispatch_get_main_queue(),^{ s62_home(1); });
+         } @catch (__unused NSException *e) {
+             char msg[70];
+-            snprintf(msg,sizeof msg,"V63 home exception=%u",cursor);
++            snprintf(msg,sizeof msg,"V64 home exception=%u",cursor);
+             kernelLog(msg);
+         }
++    }
++}
++
++static void s64_homeWake(void)
++{
++    if (__atomic_load_n(&s64_parked,__ATOMIC_ACQUIRE) &&
++        __atomic_exchange_n(&s64_parked,0u,__ATOMIC_ACQ_REL)) {
++        dispatch_async(dispatch_get_main_queue(),^{
++            kernelLog("V64 home awake");
++            s62_home(1);
++        });
+     }
+ }
+ 
+@@ -919,7 +939,7 @@
+ 	gMtl = d;
+ 	op2_trace("G GPU rendering through op2mtl (%.60s)", M.device_name(d));
+     char version[112];
+-    snprintf(version, sizeof version, "V63 plugin=41 %.24s capture=off pso=64", getprogname());
++    snprintf(version, sizeof version, "V64 plugin=42 %.24s capture=off pso=64", getprogname());
+     kernelLog(version);
+     sumireAudioSchedule();
+ 

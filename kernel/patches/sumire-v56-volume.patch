@@ -1,0 +1,166 @@
+--- a/userland/op2audio/OP2NullAudio.c
++++ b/userland/op2audio/OP2NullAudio.c
+@@ -357,6 +357,95 @@
+ 	return d;
+ }
+ 
++/* Sumire v56. Only aggregate counters leave the WriteMix callback.
++ * All flags are sticky for the lifetime of this instance. A single exchange
++ * reads both per-interval frame counts without a window between channels. */
++enum {
++    S56_READY=1, S56_WILL=2, S56_START=4, S56_WRITE=8, S56_STOP=16,
++    S56_LAYOUT=32, S56_NONFINITE=64, S56_LEFT=128, S56_RIGHT=256,
++    S56_FORMAT=512, S56_LIMIT=4096
++};
++_Static_assert(ATOMIC_LLONG_LOCK_FREE==2 && ATOMIC_INT_LOCK_FREE==2, "requires native atomics");
++_Static_assert(sizeof(Float32)==4 && kChannels==2, "requires stereo float32");
++static atomic_uint s56_flags;
++static atomic_ullong s56_frames;
++
++static void
++s56_note(unsigned flags)
++{
++    atomic_fetch_or_explicit(&s56_flags,flags,memory_order_relaxed);
++}
++
++static void
++s56_count(AudioObjectID dev, AudioObjectID stream, UInt32 frames, const void *main)
++{
++    if (dev!=kDevice || stream!=kStream || !main || !frames || frames>S56_LIMIT) {
++        s56_note(S56_LAYOUT);
++        return;
++    }
++    const unsigned char *p=main;
++    unsigned flags=S56_WRITE, nonzero=0;
++    for (unsigned i=0;i<frames;i++,p+=8) {
++        /* The ASBD is packed, native IEEE-754 stereo. Avoid unaligned
++         * loads, floating-point exceptions and counting either signed zero. */
++        uint32_t a,b;
++        memcpy(&a,p,4);
++        memcpy(&b,p+4,4);
++        a&=0x7fffffffu;
++        b&=0x7fffffffu;
++        if (a>=0x7f800000u || b>=0x7f800000u) {
++            flags|=S56_NONFINITE;
++            continue;
++        }
++        nonzero+=(a|b)!=0;
++        /* 2^-15, one step at the scale of signed 16-bit PCM. */
++        if (a>=0x38000000u) flags|=S56_LEFT;
++        if (b>=0x38000000u) flags|=S56_RIGHT;
++    }
++    s56_note(flags);
++    atomic_fetch_add_explicit(&s56_frames,((uint64_t)nonzero<<32)|frames,memory_order_release);
++}
++
++struct s56_report { unsigned flags,frames,nonzero; };
++
++static struct s56_report
++s56_collect(void)
++{
++    uint64_t totals=atomic_exchange_explicit(&s56_frames,0,memory_order_acquire);
++    return (struct s56_report){atomic_load_explicit(&s56_flags,memory_order_relaxed),
++        (uint32_t)totals,(uint32_t)(totals>>32)};
++}
++
++#if defined(__arm64__) && !defined(SUMIRE_HOST_TEST)
++static void
++s56_observe(void)
++{
++    static dispatch_once_t once;
++    static dispatch_source_t timer;
++    dispatch_once(&once,^{
++        if (!__kdebug_trace64) return;
++        timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,
++            dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0));
++        if (!timer) return;
++        s56_note(S56_READY);
++        dispatch_source_set_event_handler(timer,^{
++            static unsigned last, silence, active;
++            struct s56_report snap=s56_collect();
++            /* Even continuous digital silence must not exhaust the budget
++             * before playback. Send transitions and four windows of each kind. */
++            unsigned *n=snap.nonzero ? &active : &silence;
++            if (last==snap.flags && (!snap.frames || *n>=4)) return;
++            if (snap.frames && *n<4) ++*n;
++            last=snap.flags;
++            (void)__kdebug_trace64(0x2104b458u,0x534d3536u,snap.flags,snap.frames,snap.nonzero);
++        });
++        dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),
++            2ull*NSEC_PER_SEC,NSEC_PER_SEC/4);
++        dispatch_resume(timer);
++    });
++}
++#endif
++
+ /* ---------------------------------------------------------------- COM boilerplate */
+ 
+ static HRESULT
+@@ -397,7 +486,7 @@
+ 	pthread_mutex_unlock(&gLock);
+ 	volumeMark(2, host != NULL);
+ #if defined(__arm64__) && !defined(SUMIRE_HOST_TEST)
+-    if (host) s48_listen();
++    if (host) { s48_listen(); s56_observe(); }
+ #endif
+ 	mach_timebase_info_data_t tb;
+ 	mach_timebase_info(&tb);
+@@ -710,8 +799,15 @@
+ 		return (*(const Float64 *)in == kRate) ? 0 : kAudioHardwareIllegalOperationError;
+ 	if (obj == kStream && (a->mSelector == kAudioStreamPropertyVirtualFormat ||
+ 	    a->mSelector == kAudioStreamPropertyPhysicalFormat) && inSize == sizeof(AudioStreamBasicDescription)) {
+-		const AudioStreamBasicDescription *f = in;
+-		return (f->mSampleRate == kRate && f->mChannelsPerFrame == kChannels) ? 0 : kAudioDeviceUnsupportedFormatError;
++		AudioStreamBasicDescription f, expected=fmt();
++		memcpy(&f,in,sizeof(f));
++		if (f.mSampleRate==expected.mSampleRate && f.mFormatID==expected.mFormatID &&
++		    f.mFormatFlags==expected.mFormatFlags && f.mBytesPerPacket==expected.mBytesPerPacket &&
++		    f.mFramesPerPacket==expected.mFramesPerPacket && f.mBytesPerFrame==expected.mBytesPerFrame &&
++		    f.mChannelsPerFrame==expected.mChannelsPerFrame && f.mBitsPerChannel==expected.mBitsPerChannel)
++			return 0;
++		s56_note(S56_FORMAT);
++		return kAudioDeviceUnsupportedFormatError;
+ 	}
+ 	return kAudioHardwareUnsupportedOperationError;
+ }
+@@ -721,7 +817,7 @@
+ static OSStatus
+ StartIO(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt32 client)
+ {
+-	if (dev == kDevice) volumeMark(11, 1);
++	if (dev == kDevice) { volumeMark(11, 1); s56_note(S56_START); }
+ 	(void)d; (void)dev; (void)client;
+ 	pthread_mutex_lock(&gLock);
+ 	if (gIORunning++ == 0) {
+@@ -737,8 +833,8 @@
+ {
+ 	(void)d; (void)dev; (void)client;
+ 	pthread_mutex_lock(&gLock);
+-	if (gIORunning > 0)
+-		gIORunning--;
++	if (gIORunning > 0 && --gIORunning == 0 && dev == kDevice)
++		s56_note(S56_STOP);
+ 	pthread_mutex_unlock(&gLock);
+ 	return 0;
+ }
+@@ -767,6 +863,7 @@
+ {
+ 	(void)d; (void)dev; (void)client;
+ 	*will = (op == kAudioServerPlugInIOOperationWriteMix);
++	if (*will && dev == kDevice) s56_note(S56_WILL);
+ 	*inPlace = true;
+ 	return 0;
+ }
+@@ -783,8 +880,10 @@
+ DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID dev, AudioObjectID stream, UInt32 client, UInt32 op,
+     UInt32 frames, const AudioServerPlugInIOCycleInfo *ci, void *main, void *secondary)
+ {
+-	(void)d; (void)dev; (void)stream; (void)client; (void)op; (void)frames; (void)ci; (void)main; (void)secondary;
+-	return 0;   /* the samples go nowhere */
++	(void)d; (void)client; (void)ci; (void)secondary;
++	if (op == kAudioServerPlugInIOOperationWriteMix)
++		s56_count(dev,stream,frames,main);
++	return 0;
+ }
+ 
+ static OSStatus

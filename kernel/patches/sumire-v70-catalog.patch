@@ -1,0 +1,35 @@
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -4141,7 +4141,7 @@
+ #if defined(ARM64_BOARD_SUMIRE)
+ /* Временный профиль. Только вид процесса, категория файла и результат.
+  * Не выводим пути, имена медиаданных или идентификаторы контейнеров. */
+-enum { S69_ACTORS=35, S69_ITEMS=27 };
++enum { S69_ACTORS=36, S69_ITEMS=30 };
+ static unsigned
+ s67_open_category(char *path)
+ {
+@@ -4174,9 +4174,13 @@
+         "/var/mobile/Library/Contacts",
+         "/var/mobile/Media/PhotoData",
+         "/var/mobile/Library/AddressBook/AddressBook.sqlitedb-journal",
++        "/System/Library/Extensions/OP2Metal.bundle/OP2Metal",
++        "/System/Library/Extensions/OP2Metal.bundle/Info.plist",
++        "/Applications/MobileSlideShow.app/Info.plist",
+     };
+     _Static_assert(sizeof(db)/sizeof(db[0])+12==S69_ITEMS,"database categories");
+-    if (!strncmp(path,"/var/mobile/",12)) {
++    if (!strncmp(path,"/var/mobile/",12) || !strncmp(path,"/System/",8) ||
++        !strncmp(path,"/Applications/",14)) {
+         for (unsigned i=0;i<sizeof(db)/sizeof(db[0]);++i)
+             if (!strcmp(path,db[i])) return i+13;
+     }
+@@ -4198,7 +4202,7 @@
+         "MobileCal","Reminders","VoiceMemos","FaceTime","Tips","MobileStore","AppleTV","Fitness",
+         "dataaccessd","contactsd","accountsd","Home","Compass","Camera",
+         "MobileMail","MobileNotes","Music","Maps","Weather","FindMyFriends",
+-        "Books","Files","Podcasts","Bridge","News"};
++        "Books","Files","Podcasts","Bridge","News","PhotosWidget"};
+     _Static_assert(sizeof(names)/sizeof(names[0])==S69_ACTORS,"process categories");
+     for (unsigned i=0;i<sizeof(names)/sizeof(names[0]);++i)
+         if (*name==*names[i] && !strcmp(name,names[i])) return i;

@@ -1,0 +1,11 @@
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -1957,7 +1957,7 @@
+         return ENOMEM;
+     }
+     if (sumire_rc_mode == 3)
+-        printf("Sumire v59: scratch 16 MiB, limit 192 MiB in RAM\n");
++        printf("Sumire v60: scratch 16 MiB, limit 192 MiB in RAM\n");
+     sumire_rc_index = (uint16_t *)base;
+     sumire_rc_valid = (uint8_t *)(sumire_rc_index + SUMIRE_RC_PAGES);
+     sumire_rc_pages = (uint8_t *)base + maps;

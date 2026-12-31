@@ -1,0 +1,164 @@
+--- a/bsd/dev/op2_emmc.c
++++ b/bsd/dev/op2_emmc.c
+@@ -1801,14 +1801,17 @@
+  * All clone blocks and the launchd profiles are bound to one host-side
+  * digest. No HFS block or file supplied at run time can be persisted. */
+ #include <libkern/crypto/sha2.h>
++#include <libkern/zlib.h>
+ extern vm_offset_t ml_static_ptovirt(vm_offset_t);
+-#define SUMIRE_AUDIO_COUNT 1364u
+-#define SUMIRE_AUDIO_BYTES 5637293u
++#define SUMIRE_AUDIO_COUNT 7628u
++#define SUMIRE_AUDIO_BYTES 31520141u
++#define SUMIRE_WIRE_BYTES 7130780u
++static const uint8_t sumire_wire_sha[32] = { 0xe3, 0xca, 0xd2, 0x0c, 0xf9, 0x18, 0x68, 0x3b, 0xc5, 0x0d, 0xe3, 0xde, 0xe6, 0x8b, 0x3a, 0x79, 0xc9, 0x2a, 0xea, 0xf0, 0xb5, 0xfb, 0x31, 0x4d, 0xcc, 0x99, 0xfb, 0xc8, 0xae, 0x2a, 0xf3, 0x24 };
+ #define SUMIRE_AUDIO_OLD 611u
+ #define SUMIRE_AUDIO_NEW 614u
+ #define SUMIRE_AUDIO_ENTRY 4132u
+ #define SUMIRE_AUDIO_START (20u + SUMIRE_AUDIO_OLD + SUMIRE_AUDIO_NEW)
+-static const uint8_t sumire_audio_sha[32] = { 0xe2, 0xb7, 0x9d, 0x74, 0xd5, 0x0b, 0x78, 0xa7, 0x62, 0xc8, 0x14, 0x4f, 0x61, 0x7d, 0x7c, 0xac, 0xa2, 0x10, 0x5c, 0xfb, 0x8c, 0x5b, 0x70, 0x0e, 0xd1, 0xe8, 0x00, 0x33, 0x85, 0xfe, 0x49, 0xd5 };
++static const uint8_t sumire_audio_sha[32] = { 0x8d, 0x33, 0x9c, 0x74, 0x5f, 0xa7, 0x65, 0x09, 0x63, 0x2d, 0xdb, 0x5c, 0x1a, 0x24, 0x96, 0xad, 0x0d, 0x3f, 0x01, 0xda, 0xee, 0x1f, 0xe5, 0xb0, 0xe1, 0xa1, 0x13, 0x4d, 0x8d, 0x92, 0xfd, 0x86 };
+ static uint8_t *sumire_audio_data;
+ static unsigned sumire_audio_seen;
+ static unsigned sumire_audio_lab, sumire_audio_file_read;
+@@ -1876,7 +1879,7 @@
+     unsigned lo = 0, hi = SUMIRE_AUDIO_COUNT;
+     /* Exact extents verified on the unmounted development clone. A
+      * read is not proof of a successful HAL factory or Initialize call. */
+-    if (offset < 6125342720ULL + 70240u && end > 6125342720ULL && !sumire_audio_file_read++)
++    if (offset < 6125342720ULL + 71744u && end > 6125342720ULL && !sumire_audio_file_read++)
+         printf("Sumire audio: OP2NullAudio extent read\n");
+     /* Page reads can include readahead. Only the process reports prove execution. */
+     static const uint32_t lab_block[]={1495511u,1495493u,676047u,575171u};
+@@ -1926,6 +1929,56 @@
+     *base = sumire_audio_data + 20;
+     *trial = *base + SUMIRE_AUDIO_OLD;
+     return true;
++}
++
++/* Выделяем служебные данные inflate из первых 64 КиБ ещё пустого
++ * буфера временного тома и очищаем их до публикации. Размеры обоих
++ * представлений зафиксированы при сборке. В потоке ровно один блок zlib. */
++#define SUMIRE_Z_ARENA 65536u
++_Static_assert(SUMIRE_Z_ARENA<=SUMIRE_RC_PAGE*SUMIRE_RC_INITIAL, "zlib arena");
++_Static_assert(SUMIRE_WIRE_BYTES<=8u*1024u*1024u && SUMIRE_AUDIO_COUNT<=12288u,
++    "stock payload capacity");
++struct s68_zip { uint8_t *bytes; unsigned used; };
++
++static voidpf
++s68_zalloc(voidpf ctx, uInt items, uInt size)
++{
++    struct s68_zip *z=ctx;
++    if (!items || !size || size>(SUMIRE_Z_ARENA-z->used)/items) return Z_NULL;
++    unsigned n=items*size;
++    voidpf p=z->bytes+z->used;
++    z->used+=(n+15u)&~15u;
++    return p;
++}
++static void
++s68_zfree(voidpf ctx, voidpf p)
++{
++    (void)ctx; (void)p;
++}
++static int
++s68_unpack(uint8_t *arena, uint8_t *out, uint8_t *in, unsigned bytes)
++{
++    if (!in || !arena || !out || bytes!=SUMIRE_WIRE_BYTES ||
++        !sumire_audio_matches(in,bytes,sumire_wire_sha)) return EINVAL;
++    struct s68_zip temp={arena,0};
++    z_stream stream={0};
++    stream.zalloc=s68_zalloc;
++    stream.zfree=s68_zfree;
++    stream.opaque=&temp;
++    stream.next_in=in;
++    stream.avail_in=bytes;
++    stream.next_out=out;
++    stream.avail_out=SUMIRE_AUDIO_BYTES;
++    int err=EINVAL;
++    if (inflateInit(&stream)==Z_OK) {
++        int rc=inflate(&stream,Z_FINISH);
++        if (rc==Z_STREAM_END && !stream.avail_in && !stream.avail_out &&
++            stream.total_in==bytes && stream.total_out==SUMIRE_AUDIO_BYTES) err=0;
++        if (inflateEnd(&stream)!=Z_OK) err=EINVAL;
++    }
++    memset(arena,0,SUMIRE_Z_ARENA);
++    if (err) return err;
++    return sumire_audio_prepare(out,SUMIRE_AUDIO_BYTES);
+ }
+ 
+ /* The shim places the extra segment immediately after md0 and before
+@@ -1947,13 +2000,13 @@
+     memcpy(apps, extent, sizeof(apps));
+     if (disk[0] < 0x80800000ULL || disk[0] > 0x81800000ULL || (disk[0] & 4095) ||
+         disk[1] != 1048576 || apps[0] != disk[0] + disk[1] ||
+-        apps[1] != SUMIRE_AUDIO_BYTES || !PE_state.deviceTreeHead) return EINVAL;
++        apps[1] != SUMIRE_WIRE_BYTES || !PE_state.deviceTreeHead) return EINVAL;
+     vm_offset_t start = ml_static_ptovirt(apps[0]);
+-    vm_offset_t tail = ml_static_ptovirt(apps[0] + round_page(SUMIRE_AUDIO_BYTES));
+-    if (!start || tail <= start || tail - start != round_page(SUMIRE_AUDIO_BYTES) ||
++    vm_offset_t tail = ml_static_ptovirt(apps[0] + round_page(SUMIRE_WIRE_BYTES));
++    if (!start || tail <= start || tail - start != round_page(SUMIRE_WIRE_BYTES) ||
+         tail != (vm_offset_t)PE_state.deviceTreeHead) return EINVAL;
+     *bundle = (void *)start;
+-    *length = SUMIRE_AUDIO_BYTES;
++    *length = SUMIRE_WIRE_BYTES;
+     return 0;
+ }
+ 
+@@ -1969,31 +2022,40 @@
+     DTEntry node = NULL;
+     unsigned int length = 0;
+     void *bundle = NULL;
+-    if (sumire_rc_mode == 3 && (!sumire_metal_active ||
++    bool trial=sumire_rc_mode==3;
++    if (trial && (!sumire_metal_active ||
+         DTLookupEntry(NULL, "/chosen", &node) != kSuccess ||
+-        sumire_apps_segment(node, &bundle, &length) != 0 ||
+-        sumire_audio_prepare(bundle, length) != 0)) {
+-        printf("Sumire audio: probe failed, volatile storage only\n");
+-        sumire_rc_mode = 2;
+-        length = 0;
+-    }
+-    vm_size_t maps = SUMIRE_RC_PAGES * (sizeof(uint16_t) + sizeof(uint8_t));
+-    sumire_rc_limit = sumire_rc_mode == 3 ? SUMIRE_RC_SLOTS : SUMIRE_RC_CONTROL_SLOTS;
+-    vm_size_t pool = SUMIRE_RC_INITIAL * SUMIRE_RC_PAGE;
+-    vm_offset_t base = 0;
+-    if (kmem_alloc_flags(kernel_map, &base, round_page(maps + pool + length),
+-        VM_KERN_MEMORY_BSD, KMA_NOPAGEWAIT | KMA_ZERO) != KERN_SUCCESS) {
++        sumire_apps_segment(node,&bundle,&length))) trial=false;
++    vm_size_t maps=SUMIRE_RC_PAGES*(sizeof(uint16_t)+sizeof(uint8_t));
++    vm_size_t pool=SUMIRE_RC_INITIAL*SUMIRE_RC_PAGE;
++    vm_offset_t base=0;
++    vm_size_t allocationSize=round_page(maps+pool+(trial ? SUMIRE_AUDIO_BYTES : 0));
++    if (kmem_alloc_flags(kernel_map,&base,allocationSize,
++        VM_KERN_MEMORY_BSD,KMA_NOPAGEWAIT | KMA_ZERO)!=KERN_SUCCESS) {
+         printf("Sumire volatile: allocation failed, refusing mount\n");
+         return ENOMEM;
+     }
+-    if (sumire_rc_mode == 3)
+-        printf("Sumire v67: scratch 16 MiB, limit 192 MiB in RAM\n");
++    if (trial && s68_unpack((uint8_t *)(base+maps),(uint8_t *)(base+maps+pool),bundle,length)) {
++        kmem_free(kernel_map,base,allocationSize);
++        base=0;
++        trial=false;
++        if (kmem_alloc_flags(kernel_map,&base,round_page(maps+pool),
++            VM_KERN_MEMORY_BSD,KMA_NOPAGEWAIT | KMA_ZERO)!=KERN_SUCCESS) return ENOMEM;
++    }
++    if (!trial && sumire_rc_mode==3) {
++        printf("Sumire audio: probe failed, volatile storage only\n");
++        sumire_rc_mode=2;
++    }
++    sumire_rc_limit=trial ? SUMIRE_RC_SLOTS : SUMIRE_RC_CONTROL_SLOTS;
++    if (trial) {
++        printf("Sumire zlib packed=%u expanded=%u\n",length,SUMIRE_AUDIO_BYTES);
++        printf("Sumire v68: scratch 16 MiB, limit 192 MiB in RAM\n");
++    }
+     sumire_rc_index = (uint16_t *)base;
+     sumire_rc_valid = (uint8_t *)(sumire_rc_index + SUMIRE_RC_PAGES);
+     sumire_rc_pages = (uint8_t *)base + maps;
+     sumire_rc_seed();
+     if (sumire_rc_mode == 3) {
+-        memcpy(sumire_rc_pages + pool, bundle, length);
+         sumire_audio_data = sumire_rc_pages + pool;
+         __atomic_store_n(&sumire_audio_lab, 1u, __ATOMIC_RELEASE);
+         printf("Sumire audio: validated %u root blocks in RAM\n", SUMIRE_AUDIO_COUNT);

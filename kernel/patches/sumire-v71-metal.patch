@@ -1,0 +1,210 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -611,6 +611,17 @@
+     snprintf(message,sizeof(message),"V60 tone exit=%d",code);
+     kernelLog(message);
+ }
++/* Одна проверка после выхода на активный домашний экран. */
++static void s71AccessObserve(BOOL unlocked);
++static void s71AfterUnlock(void)
++{
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
++        @autoreleasepool {
++            s60_audio_child(0);
++            s71AccessObserve(YES);
++        }
++    });
++}
+ /* SpringBoard 16H81. Reuse native application icons before consulting
+  * AppPlaceholders. All changes are confined to the disposable profile. */
+ @protocol S62UI <NSObject>
+@@ -736,7 +747,7 @@
+         if (!state) continue;
+         if (state==1) ready|=1u<<i;
+         char msg[64];
+-        snprintf(msg,sizeof msg,"V70 stock slot=%u state=%u",i+1,state);
++        snprintf(msg,sizeof msg,"V71 stock slot=%u state=%u",i+1,state);
+         kernelLog(msg);
+     }
+     __atomic_store_n(&s67_catalog,0x80000000u | ready,__ATOMIC_RELEASE);
+@@ -760,13 +771,13 @@
+     @try {
+         if (!_key || !s66_ready(s66_proxy(_key),_path)) {
+             if (!__atomic_exchange_n(&_unavailable,1u,__ATOMIC_RELAXED))
+-                kernelLog("V70 stock open unavailable");
++                kernelLog("V71 stock open unavailable");
+             return NO;
+         }
+         id<S62UI> work=s66_workspace();
+         BOOL accepted=S48_CHECK(work,openApplicationWithBundleID:,"B24@0:8@16") &&
+             [work openApplicationWithBundleID:_key];
+-        kernelLog(accepted ? "V70 stock open accepted" : "V70 stock open refused");
++        kernelLog(accepted ? "V71 stock open accepted" : "V71 stock open refused");
+         return accepted;
+     } @catch (__unused NSException *e) { return NO; }
+ }
+@@ -923,7 +934,7 @@
+     if (installed) {
+         unsigned native=s66_native(key,ui,model,root);
+         char msg[64];
+-        snprintf(msg,sizeof msg,"V70 stock native=%u slot=%u",native,(unsigned)slot+1);
++        snprintf(msg,sizeof msg,"V71 stock native=%u slot=%u",native,(unsigned)slot+1);
+         kernelLog(msg);
+         if (native!=4 || [model leafIconForIdentifier:key]) return native;
+     }
+@@ -964,10 +975,10 @@
+             if (getuid()!=501 || geteuid()!=501 || !s48_read(state)) return;
+             if (cursor>=24) return;
+             if (!resumed) {
+-                kernelLog("V70 home begin");
++                kernelLog("V71 home begin");
+             }
+             if (state[3]) {
+-                kernelLog("V70 home asleep");
++                kernelLog("V71 home asleep");
+                 __atomic_store_n(&s64_parked,1u,__ATOMIC_RELEASE);
+                 return;
+             }
+@@ -980,15 +991,16 @@
+                 ![ui isIconDragging] && ![ui isRootFolderScrolling];
+             if (active) {
+                 if ([ui hasRestrictedEnforcedLayout] || !s62_ready(ui,model,root)) {
+-                    kernelLog("V70 home unavailable");
++                    kernelLog("V71 home unavailable");
+                     return;
+                 }
+                 if (!registered) {
+                     registered=1;
++                    s71AfterUnlock();
+                     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+                         @autoreleasepool {
+                             @try { s68_inventory(); s62_registration(); }
+-                            @catch (__unused NSException *e) { kernelLog("V70 stock exception"); }
++                            @catch (__unused NSException *e) { kernelLog("V71 stock exception"); }
+                         }
+                     });
+                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),
+@@ -1002,14 +1014,14 @@
+                             dispatch_get_main_queue(),^{ s62_home(1); });
+                         return;
+                     }
+-                    kernelLog("V70 stock pending");
++                    kernelLog("V71 stock pending");
+                 }
+                 if (!cursor) {
+                     unsigned camera=4;
+                     @try { camera=s66_native(@"com.apple.camera",ui,model,root); }
+                     @catch (__unused NSException *e) { camera=5; }
+                     char msg[64];
+-                    snprintf(msg,sizeof msg,"V70 stock camera=%u",camera);
++                    snprintf(msg,sizeof msg,"V71 stock camera=%u",camera);
+                     kernelLog(msg);
+                 }
+                 NSArray *names=s67_names();
+@@ -1020,12 +1032,12 @@
+                 ++stats[status];
+                 if (status>1) {
+                     char msg[70];
+-                    snprintf(msg,sizeof msg,"V70 home slot=%u status=%u",cursor,status);
++                    snprintf(msg,sizeof msg,"V71 home slot=%u status=%u",cursor,status);
+                     kernelLog(msg);
+                 }
+                 if (cursor==names.count) {
+                     char msg[120];
+-                    snprintf(msg,sizeof msg,"V70 home placed=%u existing=%u missing=%u artwork=%u refused=%u rollback=%u",
++                    snprintf(msg,sizeof msg,"V71 home placed=%u existing=%u missing=%u artwork=%u refused=%u rollback=%u",
+                         stats[0],stats[1],stats[2],stats[3],stats[4],stats[5]);
+                     kernelLog(msg);
+                     return;
+@@ -1036,7 +1048,7 @@
+                 dispatch_get_main_queue(),^{ s62_home(1); });
+         } @catch (__unused NSException *e) {
+             char msg[70];
+-            snprintf(msg,sizeof msg,"V70 home exception=%u",cursor);
++            snprintf(msg,sizeof msg,"V71 home exception=%u",cursor);
+             kernelLog(msg);
+         }
+     }
+@@ -1047,7 +1059,7 @@
+     if (__atomic_load_n(&s64_parked,__ATOMIC_ACQUIRE) &&
+         __atomic_exchange_n(&s64_parked,0u,__ATOMIC_ACQ_REL)) {
+         dispatch_async(dispatch_get_main_queue(),^{
+-            kernelLog("V70 home awake");
++            kernelLog("V71 home awake");
+             s62_home(1);
+         });
+     }
+@@ -1062,10 +1074,6 @@
+     dispatch_once(&once,^{
+         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,12*NSEC_PER_SEC),
+             dispatch_get_main_queue(),^{ s62_home(0); });
+-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,16*NSEC_PER_SEC),
+-            dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+-                s60_audio_child(0);
+-            });
+         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC),
+             dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+             @autoreleasepool {
+@@ -1109,7 +1117,7 @@
+ 	gMtl = d;
+ 	op2_trace("G GPU rendering through op2mtl (%.60s)", M.device_name(d));
+     char version[112];
+-    snprintf(version, sizeof version, "V70 plugin=47 %.24s capture=off pso=64", getprogname());
++    snprintf(version, sizeof version, "V71 plugin=48 %.24s capture=off pso=64", getprogname());
+     kernelLog(version);
+     sumireAudioSchedule();
+ 
+@@ -3679,12 +3687,13 @@
+     if (!strcmp(name,"Contacts")) return 1;
+     if (!strcmp(name,"MobileSlideShow")) return 2;
+     if (!strcmp(name,"PhotosWidget")) return 3;
++    if (!strcmp(name,"SpringBoard")) return 4;
+     return 0;
+ }
+ 
+ static unsigned s70AccessRead(unsigned target,Class<S70Authorization> api)
+ {
+-    if (!api || !target || target>3) return 4;
++    if (!api || !target || target>4) return 4;
+     @try {
+         NSInteger code;
+         if (target==1) {
+@@ -3697,19 +3706,25 @@
+         return code>=0 && code<=3 ? (unsigned)code : 6;
+     } @catch (__unused NSException *ignored) { return 7; }
+ }
+-static void s70AccessObserve(void)
++static void s71AccessObserve(BOOL unlocked)
+ {
+     unsigned target=s70AccessTarget(getprogname());
+-    if (!target) return;
++    if (!target || (target==4)!=!!unlocked) return;
+     char line[56];
+-    snprintf(line,sizeof line,"V70 access app=%u begin",target);
++    snprintf(line,sizeof line,"V71 access app=%u begin",target);
+     kernelLog(line);
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+         @autoreleasepool {
+             Class api=objc_lookUpClass(target==1 ? "CNContactStore" : "PHPhotoLibrary");
++            if (!api && target==4) {
++                @try {
++                    [[NSBundle bundleWithPath:@"/System/Library/Frameworks/Photos.framework"] load];
++                    api=objc_lookUpClass("PHPhotoLibrary");
++                } @catch (__unused NSException *e) { api=Nil; }
++            }
+             unsigned state=s70AccessRead(target,(Class<S70Authorization>)api);
+             char result[56];
+-            snprintf(result,sizeof result,"V70 access app=%u state=%u",target,state);
++            snprintf(result,sizeof result,"V71 access app=%u state=%u",target,state);
+             kernelLog(result);
+         }
+     });
+@@ -3721,7 +3736,7 @@
+ 	if (!shownToThisProcess()) {
+ 		return;
+ 	}
+-    s70AccessObserve();
++    s71AccessObserve(NO);
+ 	installHomeGestureFixes();
+ 
+ 	gBaseDevice = objc_getClass("MTLIOAccelDevice");

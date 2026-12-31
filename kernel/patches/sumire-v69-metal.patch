@@ -1,0 +1,370 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -736,7 +736,7 @@
+         if (!state) continue;
+         if (state==1) ready|=1u<<i;
+         char msg[64];
+-        snprintf(msg,sizeof msg,"V68 stock slot=%u state=%u",i+1,state);
++        snprintf(msg,sizeof msg,"V69 stock slot=%u state=%u",i+1,state);
+         kernelLog(msg);
+     }
+     __atomic_store_n(&s67_catalog,0x80000000u | ready,__ATOMIC_RELEASE);
+@@ -760,13 +760,13 @@
+     @try {
+         if (!_key || !s66_ready(s66_proxy(_key),_path)) {
+             if (!__atomic_exchange_n(&_unavailable,1u,__ATOMIC_RELAXED))
+-                kernelLog("V68 stock open unavailable");
++                kernelLog("V69 stock open unavailable");
+             return NO;
+         }
+         id<S62UI> work=s66_workspace();
+         BOOL accepted=S48_CHECK(work,openApplicationWithBundleID:,"B24@0:8@16") &&
+             [work openApplicationWithBundleID:_key];
+-        kernelLog(accepted ? "V68 stock open accepted" : "V68 stock open refused");
++        kernelLog(accepted ? "V69 stock open accepted" : "V69 stock open refused");
+         return accepted;
+     } @catch (__unused NSException *e) { return NO; }
+ }
+@@ -831,7 +831,8 @@
+         return;
+     }
+     unsigned n=0;
+-    for (NSString *key in @[@"com.apple.mobileslideshow",@"com.apple.Preferences",@"com.apple.camera",@"com.apple.calculator",@"com.apple.MobileAddressBook",@"com.apple.stocks"]) {
++    for (NSString *key in @[@"com.apple.mobileslideshow",@"com.apple.Preferences",@"com.apple.camera",@"com.apple.calculator",@"com.apple.MobileAddressBook",@"com.apple.stocks",
++            @"com.apple.reminders",@"com.apple.tv",@"com.apple.Home",@"com.apple.compass"]) {
+         @try {
+             id<S62UI> p=[c applicationProxyForIdentifier:key];
+             BOOL abi=S48_CHECK(p,isInstalled,"B16@0:8") && S48_CHECK(p,isPlaceholder,"B16@0:8") &&
+@@ -922,7 +923,7 @@
+     if (installed) {
+         unsigned native=s66_native(key,ui,model,root);
+         char msg[64];
+-        snprintf(msg,sizeof msg,"V68 stock native=%u slot=%u",native,(unsigned)slot+1);
++        snprintf(msg,sizeof msg,"V69 stock native=%u slot=%u",native,(unsigned)slot+1);
+         kernelLog(msg);
+         if (native!=4 || [model leafIconForIdentifier:key]) return native;
+     }
+@@ -963,10 +964,10 @@
+             if (getuid()!=501 || geteuid()!=501 || !s48_read(state)) return;
+             if (cursor>=24) return;
+             if (!resumed) {
+-                kernelLog("V68 home begin");
++                kernelLog("V69 home begin");
+             }
+             if (state[3]) {
+-                kernelLog("V68 home asleep");
++                kernelLog("V69 home asleep");
+                 __atomic_store_n(&s64_parked,1u,__ATOMIC_RELEASE);
+                 return;
+             }
+@@ -979,7 +980,7 @@
+                 ![ui isIconDragging] && ![ui isRootFolderScrolling];
+             if (active) {
+                 if ([ui hasRestrictedEnforcedLayout] || !s62_ready(ui,model,root)) {
+-                    kernelLog("V68 home unavailable");
++                    kernelLog("V69 home unavailable");
+                     return;
+                 }
+                 if (!registered) {
+@@ -987,7 +988,7 @@
+                     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
+                         @autoreleasepool {
+                             @try { s68_inventory(); s62_registration(); }
+-                            @catch (__unused NSException *e) { kernelLog("V68 stock exception"); }
++                            @catch (__unused NSException *e) { kernelLog("V69 stock exception"); }
+                         }
+                     });
+                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),
+@@ -1001,14 +1002,14 @@
+                             dispatch_get_main_queue(),^{ s62_home(1); });
+                         return;
+                     }
+-                    kernelLog("V68 stock pending");
++                    kernelLog("V69 stock pending");
+                 }
+                 if (!cursor) {
+                     unsigned camera=4;
+                     @try { camera=s66_native(@"com.apple.camera",ui,model,root); }
+                     @catch (__unused NSException *e) { camera=5; }
+                     char msg[64];
+-                    snprintf(msg,sizeof msg,"V68 stock camera=%u",camera);
++                    snprintf(msg,sizeof msg,"V69 stock camera=%u",camera);
+                     kernelLog(msg);
+                 }
+                 NSArray *names=s67_names();
+@@ -1019,12 +1020,12 @@
+                 ++stats[status];
+                 if (status>1) {
+                     char msg[70];
+-                    snprintf(msg,sizeof msg,"V68 home slot=%u status=%u",cursor,status);
++                    snprintf(msg,sizeof msg,"V69 home slot=%u status=%u",cursor,status);
+                     kernelLog(msg);
+                 }
+                 if (cursor==names.count) {
+                     char msg[120];
+-                    snprintf(msg,sizeof msg,"V68 home placed=%u existing=%u missing=%u artwork=%u refused=%u rollback=%u",
++                    snprintf(msg,sizeof msg,"V69 home placed=%u existing=%u missing=%u artwork=%u refused=%u rollback=%u",
+                         stats[0],stats[1],stats[2],stats[3],stats[4],stats[5]);
+                     kernelLog(msg);
+                     return;
+@@ -1035,7 +1036,7 @@
+                 dispatch_get_main_queue(),^{ s62_home(1); });
+         } @catch (__unused NSException *e) {
+             char msg[70];
+-            snprintf(msg,sizeof msg,"V68 home exception=%u",cursor);
++            snprintf(msg,sizeof msg,"V69 home exception=%u",cursor);
+             kernelLog(msg);
+         }
+     }
+@@ -1046,7 +1047,7 @@
+     if (__atomic_load_n(&s64_parked,__ATOMIC_ACQUIRE) &&
+         __atomic_exchange_n(&s64_parked,0u,__ATOMIC_ACQ_REL)) {
+         dispatch_async(dispatch_get_main_queue(),^{
+-            kernelLog("V68 home awake");
++            kernelLog("V69 home awake");
+             s62_home(1);
+         });
+     }
+@@ -1108,7 +1109,7 @@
+ 	gMtl = d;
+ 	op2_trace("G GPU rendering through op2mtl (%.60s)", M.device_name(d));
+     char version[112];
+-    snprintf(version, sizeof version, "V68 plugin=45 %.24s capture=off pso=64", getprogname());
++    snprintf(version, sizeof version, "V69 plugin=46 %.24s capture=off pso=64", getprogname());
+     kernelLog(version);
+     sumireAudioSchedule();
+ 
+@@ -2512,6 +2513,66 @@
+ 	return nil;
+ }
+ 
++/* У сборки OP2 есть загрузчик готовых metallib, но нет компилятора
++ * исходного MSL или фильтров CI. Базовый класс обращается к отсутствующей
++ * структуре MTLLibraryBuilder. Сообщаем об этом вызывающему коду штатно.
++ * Содержимое запросов и имена файлов не выводим. */
++static NSError *
++s69LibraryError(unsigned kind)
++{
++    static unsigned seen;
++    if (!(__atomic_fetch_or(&seen,1u<<kind,__ATOMIC_RELAXED)&(1u<<kind))) {
++        char msg[72];
++        snprintf(msg,sizeof msg,"V69 library unsupported=%u %.20s",kind,getprogname());
++        kernelLog(msg);
++    }
++    return [NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorUnsupported userInfo:nil];
++}
++OP2_RETURNS_RETAINED static id
++s69LibrarySource(__unused id self,__unused SEL cmd,__unused NSString *source,
++                 __unused MTLCompileOptions *options,NSError **error)
++{
++    NSError *failure=s69LibraryError(1);
++    if (error) *error=failure;
++    return nil;
++}
++static void
++s69LibraryAsync(__unused id self,__unused SEL cmd,__unused NSString *source,
++                __unused MTLCompileOptions *options,MTLNewLibraryCompletionHandler handler)
++{
++    NSError *failure=s69LibraryError(2);
++    if (handler) dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT,0),^{
++        handler(nil,failure);
++    });
++}
++OP2_RETURNS_RETAINED static id
++s69LibraryFilters(__unused id self,__unused SEL cmd,__unused id filters,
++                  __unused const void *info,NSError **error)
++{
++    NSError *failure=s69LibraryError(3);
++    if (error) *error=failure;
++    return nil;
++}
++OP2_RETURNS_RETAINED static id
++s69LibraryPipeline(__unused id self,__unused SEL cmd,__unused NSString *path,NSError **error)
++{
++    NSError *failure=s69LibraryError(4);
++    if (error) *error=failure;
++    return nil;
++}
++static void
++s69LibraryMethods(Class device)
++{
++    class_addMethod(device,sel_registerName("newLibraryWithSource:options:error:"),
++                    (IMP)s69LibrarySource,"@40@0:8@16@24^@32");
++    class_addMethod(device,sel_registerName("newLibraryWithSource:options:completionHandler:"),
++                    (IMP)s69LibraryAsync,"v40@0:8@16@24@?32");
++    class_addMethod(device,sel_registerName("newLibraryWithCIFilters:imageFilterFunctionInfo:error:"),
++                    (IMP)s69LibraryFilters,"@40@0:8@16r^{?=BQ^{?}}24^@32");
++    class_addMethod(device,sel_registerName("newPipelineLibraryWithFilePath:error:"),
++                    (IMP)s69LibraryPipeline,"@32@0:8@16^@24");
++}
++
+ OP2_RETURNS_RETAINED static id
+ deviceNewLibraryURL(id self, __unused SEL _cmd, NSURL *url, NSError **error)
+ {
+@@ -3594,6 +3655,16 @@
+ 	}
+ }
+ 
++/* У каждой строки сохраняются исходные селектор, IMP и кодировка типа.
++ * Один цикл вместо десятков одинаковых вызовов освобождает место в __TEXT. */
++struct S69Binding { const char *name; IMP method; const char *type; };
++static void
++s69Bind(Class owner, const struct S69Binding *binding, size_t count)
++{
++    for (size_t i=0; i<count; ++i)
++        class_addMethod(owner,sel_registerName(binding[i].name),binding[i].method,binding[i].type);
++}
++
+ __attribute__((constructor)) static void
+ registerOP2Metal(void)
+ {
+@@ -3640,47 +3711,45 @@
+ 	class_addMethod(device, sel_registerName("initLimits"), (IMP)deviceInitLimits, "v@:");
+ 	class_addMethod(device, @selector(name), (IMP)deviceName, "@@:");
+ 	class_addMethod(device, @selector(registryID), (IMP)deviceRegistryID, "Q@:");
+-	class_addMethod(device, sel_registerName("maxBufferLength"), (IMP)deviceMaxBufferLength, "Q@:");
+-	class_addMethod(device, sel_registerName("maxThreadsPerThreadgroup"), (IMP)deviceMaxThreadsPerThreadgroup, "{?=QQQ}@:");
+-	class_addMethod(device, sel_registerName("featureProfile"), (IMP)deviceFeatureProfile, "Q@:");
+-	class_addMethod(device, sel_registerName("supportsFamily:"), (IMP)deviceSupportsFamily, "B@:Q");
+-	class_addMethod(device, sel_registerName("iosurfaceTextureAlignmentBytes"), (IMP)deviceIOSurfaceAlignment, "Q@:");
+-	class_addMethod(device, sel_registerName("iosurfaceReadOnlyTextureAlignmentBytes"), (IMP)deviceIOSurfaceAlignment, "Q@:");
+-	class_addMethod(device, sel_registerName("supportsVertexAmplificationCount:"), (IMP)deviceNo, "B@:Q");
+-	class_addMethod(device, sel_registerName("hasUnifiedMemory"), (IMP)deviceYes, "B@:");
+-	class_addMethod(device, sel_registerName("dedicatedMemorySize"), (IMP)deviceNoDedicatedMemory, "Q@:");
+-	class_addMethod(device, sel_registerName("sharedMemorySize"), (IMP)deviceSharedMemory, "Q@:");
+-	class_addMethod(device, sel_registerName("isLowPower"), (IMP)deviceNo, "B@:");
+-	class_addMethod(device, sel_registerName("isRemovable"), (IMP)deviceNo, "B@:");
+-	class_addMethod(device, sel_registerName("isHeadless"), (IMP)deviceNo, "B@:");
+-	class_addMethod(device, sel_registerName("supportsRenderTargetTextureRotation"), (IMP)deviceNo, "B@:");
+-	class_addMethod(device, sel_registerName("supportsFeatureSet:"), (IMP)deviceSupportsFeatureSet, "B@:Q");
+-	class_addMethod(device, sel_registerName("targetDeviceInfo"), (IMP)deviceTargetDeviceInfo, "^v@:");
+-
+-	class_addMethod(device, sel_registerName("maxTextureWidth2D"), (IMP)deviceMaxTextureDimension2D, "Q@:");
+-	class_addMethod(device, sel_registerName("maxTextureHeight2D"), (IMP)deviceMaxTextureDimension2D, "Q@:");
+-	class_addMethod(device, sel_registerName("maxTextureWidth3D"), (IMP)deviceMaxTextureDimension3D, "Q@:");
+-	class_addMethod(device, sel_registerName("maxTextureHeight3D"), (IMP)deviceMaxTextureDimension3D, "Q@:");
+-	class_addMethod(device, sel_registerName("maxTextureDepth3D"), (IMP)deviceMaxTextureDimension3D, "Q@:");
+-	class_addMethod(device, sel_registerName("maxTextureDimensionCube"), (IMP)deviceMaxTextureDimension2D, "Q@:");
+-	class_addMethod(device, sel_registerName("maxTextureArrayLayers"), (IMP)deviceMaxTextureDimension3D, "Q@:");
+-	class_addMethod(device, sel_registerName("maxColorAttachments"), (IMP)deviceMaxColorAttachments, "Q@:");
+-	class_addMethod(device, sel_registerName("maxFramebufferWidth"), (IMP)deviceMaxTextureDimension2D, "Q@:");
+-	class_addMethod(device, sel_registerName("maxFramebufferHeight"), (IMP)deviceMaxTextureDimension2D, "Q@:");
+-
+-	class_addMethod(device, sel_registerName("newCommandQueue"), (IMP)deviceNewQueue, "@@:");
+-	class_addMethod(device, sel_registerName("newCommandQueueWithMaxCommandBufferCount:"), (IMP)deviceNewQueueMax, "@@:Q");
+-
+-	class_addMethod(device, sel_registerName("newBufferWithLength:options:"), (IMP)deviceNewBuffer, "@@:QQ");
+-	class_addMethod(device, sel_registerName("newBufferWithBytes:length:options:"), (IMP)deviceNewBufferBytes, "@@:r^vQQ");
+-	class_addMethod(device, sel_registerName("newBufferWithBytesNoCopy:length:options:deallocator:"), (IMP)deviceNewBufferNoCopy, "@@:^vQQ@?");
+-
+-	class_addMethod(device, sel_registerName("newTextureWithDescriptor:"), (IMP)deviceNewTexture, "@@:@");
+-	class_addMethod(device, sel_registerName("newTextureWithDescriptor:iosurface:plane:"), (IMP)deviceNewTextureIOSurface, "@@:@^vQ");
+-	class_addMethod(device, sel_registerName("newTextureWithBytesNoCopy:length:descriptor:deallocator:"),
+-	                (IMP)deviceNewTextureBytesNoCopy, "@@:^vQ@@?");
+-	class_addMethod(device, sel_registerName("newRenderPipelineStateWithDescriptor:error:"), (IMP)deviceNewRenderPipelineState, "@@:@^@");
+-
++	static const struct S69Binding api[]={
++		{"maxBufferLength",(IMP)deviceMaxBufferLength,"Q@:"},
++		{"maxThreadsPerThreadgroup",(IMP)deviceMaxThreadsPerThreadgroup,"{?=QQQ}@:"},
++		{"featureProfile",(IMP)deviceFeatureProfile,"Q@:"},
++		{"supportsFamily:",(IMP)deviceSupportsFamily,"B@:Q"},
++		{"iosurfaceTextureAlignmentBytes",(IMP)deviceIOSurfaceAlignment,"Q@:"},
++		{"iosurfaceReadOnlyTextureAlignmentBytes",(IMP)deviceIOSurfaceAlignment,"Q@:"},
++		{"supportsVertexAmplificationCount:",(IMP)deviceNo,"B@:Q"},
++		{"hasUnifiedMemory",(IMP)deviceYes,"B@:"},
++		{"dedicatedMemorySize",(IMP)deviceNoDedicatedMemory,"Q@:"},
++		{"sharedMemorySize",(IMP)deviceSharedMemory,"Q@:"},
++		{"isLowPower",(IMP)deviceNo,"B@:"},
++		{"isRemovable",(IMP)deviceNo,"B@:"},
++		{"isHeadless",(IMP)deviceNo,"B@:"},
++		{"supportsRenderTargetTextureRotation",(IMP)deviceNo,"B@:"},
++		{"supportsFeatureSet:",(IMP)deviceSupportsFeatureSet,"B@:Q"},
++		{"targetDeviceInfo",(IMP)deviceTargetDeviceInfo,"^v@:"},
++		{"maxTextureWidth2D",(IMP)deviceMaxTextureDimension2D,"Q@:"},
++		{"maxTextureHeight2D",(IMP)deviceMaxTextureDimension2D,"Q@:"},
++		{"maxTextureWidth3D",(IMP)deviceMaxTextureDimension3D,"Q@:"},
++		{"maxTextureHeight3D",(IMP)deviceMaxTextureDimension3D,"Q@:"},
++		{"maxTextureDepth3D",(IMP)deviceMaxTextureDimension3D,"Q@:"},
++		{"maxTextureDimensionCube",(IMP)deviceMaxTextureDimension2D,"Q@:"},
++		{"maxTextureArrayLayers",(IMP)deviceMaxTextureDimension3D,"Q@:"},
++		{"maxColorAttachments",(IMP)deviceMaxColorAttachments,"Q@:"},
++		{"maxFramebufferWidth",(IMP)deviceMaxTextureDimension2D,"Q@:"},
++		{"maxFramebufferHeight",(IMP)deviceMaxTextureDimension2D,"Q@:"},
++		{"newCommandQueue",(IMP)deviceNewQueue,"@@:"},
++		{"newCommandQueueWithMaxCommandBufferCount:",(IMP)deviceNewQueueMax,"@@:Q"},
++		{"newBufferWithLength:options:",(IMP)deviceNewBuffer,"@@:QQ"},
++		{"newBufferWithBytes:length:options:",(IMP)deviceNewBufferBytes,"@@:r^vQQ"},
++		{"newBufferWithBytesNoCopy:length:options:deallocator:",(IMP)deviceNewBufferNoCopy,"@@:^vQQ@?"},
++		{"newTextureWithDescriptor:",(IMP)deviceNewTexture,"@@:@"},
++		{"newTextureWithDescriptor:iosurface:plane:",(IMP)deviceNewTextureIOSurface,"@@:@^vQ"},
++		{"newTextureWithBytesNoCopy:length:descriptor:deallocator:",(IMP)deviceNewTextureBytesNoCopy,"@@:^vQ@@?"},
++		{"newRenderPipelineStateWithDescriptor:error:",(IMP)deviceNewRenderPipelineState,"@@:@^@"},
++	};
++	s69Bind(device,api,sizeof api/sizeof api[0]);
++	s69LibraryMethods(device);
+ 	class_addMethod(device, sel_registerName("newLibraryWithURL:error:"), (IMP)deviceNewLibraryURL, "@@:@^@");
+ 	class_addMethod(device, sel_registerName("newLibraryWithFile:error:"), (IMP)deviceNewLibraryFile, "@@:@^@");
+ 	class_addMethod(device, sel_registerName("newLibraryWithData:error:"), (IMP)deviceNewLibraryData, "@@:@^@");
+@@ -3788,34 +3857,34 @@
+ 		if (tiProto) {
+ 			class_addProtocol(gTextureClass, tiProto);
+ 		}
+-		class_addMethod(gTextureClass, sel_registerName("device"), (IMP)textureDevice, "@@:");
+-		class_addMethod(gTextureClass, sel_registerName("textureType"), (IMP)textureType, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("pixelFormat"), (IMP)texturePixelFormat, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("width"), (IMP)textureWidth, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("height"), (IMP)textureHeight, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("depth"), (IMP)textureDepth, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("mipmapLevelCount"), (IMP)textureMipmapLevelCount, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("sampleCount"), (IMP)textureSampleCount, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("arrayLength"), (IMP)textureArrayLength, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("usage"), (IMP)textureUsage, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("iosurface"), (IMP)textureIOSurface, "^v@:");
+-		class_addMethod(gTextureClass, sel_registerName("iosurfacePlane"), (IMP)textureIOSurfacePlane, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("isDrawable"), (IMP)textureIsDrawable, "B@:");
+-		class_addMethod(gTextureClass, sel_registerName("isCompressed"), (IMP)textureIsCompressed, "B@:");
+-		class_addMethod(gTextureClass, sel_registerName("compressionFeedback"), (IMP)textureCompressionFeedback, "q@:");
+-		class_addMethod(gTextureClass, sel_registerName("uniqueIdentifier"), (IMP)textureUniqueID, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("allocatedSize"), (IMP)textureAllocatedSize, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("gpuAddress"), (IMP)textureGPUAddress, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("swizzleKey"), (IMP)textureSwizzleKey, "I@:");
+-		class_addMethod(gTextureClass, sel_registerName("numFaces"), (IMP)textureNumFaces, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("rotation"), (IMP)textureRotation, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("storageMode"), (IMP)textureStorageMode, "Q@:");
+-		class_addMethod(gTextureClass, sel_registerName("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"),
+-		                (IMP)textureReplace, "v@:{?={?=QQQ}{?=QQQ}}Qr^vQ");
+-		class_addMethod(gTextureClass, sel_registerName("replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:"),
+-		                (IMP)textureReplaceSlice, "v@:{?={?=QQQ}{?=QQQ}}QQr^vQQ");
+-		class_addMethod(gTextureClass, sel_registerName("getBytes:bytesPerRow:fromRegion:mipmapLevel:"),
+-		                (IMP)textureGetBytes, "v@:^vQ{?={?=QQQ}{?=QQQ}}Q");
++		static const struct S69Binding textures[]={
++			{"device",(IMP)textureDevice,"@@:"},
++			{"textureType",(IMP)textureType,"Q@:"},
++			{"pixelFormat",(IMP)texturePixelFormat,"Q@:"},
++			{"width",(IMP)textureWidth,"Q@:"},
++			{"height",(IMP)textureHeight,"Q@:"},
++			{"depth",(IMP)textureDepth,"Q@:"},
++			{"mipmapLevelCount",(IMP)textureMipmapLevelCount,"Q@:"},
++			{"sampleCount",(IMP)textureSampleCount,"Q@:"},
++			{"arrayLength",(IMP)textureArrayLength,"Q@:"},
++			{"usage",(IMP)textureUsage,"Q@:"},
++			{"iosurface",(IMP)textureIOSurface,"^v@:"},
++			{"iosurfacePlane",(IMP)textureIOSurfacePlane,"Q@:"},
++			{"isDrawable",(IMP)textureIsDrawable,"B@:"},
++			{"isCompressed",(IMP)textureIsCompressed,"B@:"},
++			{"compressionFeedback",(IMP)textureCompressionFeedback,"q@:"},
++			{"uniqueIdentifier",(IMP)textureUniqueID,"Q@:"},
++			{"allocatedSize",(IMP)textureAllocatedSize,"Q@:"},
++			{"gpuAddress",(IMP)textureGPUAddress,"Q@:"},
++			{"swizzleKey",(IMP)textureSwizzleKey,"I@:"},
++			{"numFaces",(IMP)textureNumFaces,"Q@:"},
++			{"rotation",(IMP)textureRotation,"Q@:"},
++			{"storageMode",(IMP)textureStorageMode,"Q@:"},
++			{"replaceRegion:mipmapLevel:withBytes:bytesPerRow:",(IMP)textureReplace,"v@:{?={?=QQQ}{?=QQQ}}Qr^vQ"},
++			{"replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:",(IMP)textureReplaceSlice,"v@:{?={?=QQQ}{?=QQQ}}QQr^vQQ"},
++			{"getBytes:bytesPerRow:fromRegion:mipmapLevel:",(IMP)textureGetBytes,"v@:^vQ{?={?=QQQ}{?=QQQ}}Q"},
++		};
++		s69Bind(gTextureClass,textures,sizeof textures/sizeof textures[0]);
+ 		objc_registerClassPair(gTextureClass);
+ 	}
+ 

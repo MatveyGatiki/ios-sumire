@@ -1,0 +1,557 @@
+--- a/userland/OP2Metal/OP2Metal.m
++++ b/userland/OP2Metal/OP2Metal.m
+@@ -178,7 +178,118 @@
+ 	pthread_mutexattr_destroy(&attr);
+ }
+ static void gpuCommit(void);
+-static void *watchdogThread(void *arg);
++/* Sumire v47, read-only. Observe the system's existing session from a
++ * single worker after startup. No setActive, category or volume setters,
++ * no device names, route UIDs, notification dictionaries or app data. */
++@protocol SumireAudioSession
+++ (id<SumireAudioSession>)sharedInstance;
++- (float)outputVolume;
++- (double)sampleRate;
++- (NSInteger)outputNumberOfChannels;
++- (id)currentRoute;
++@end
++@protocol SumireAudioRoute
++- (NSArray *)outputs;
++- (NSString *)portType;
++@end
++static unsigned
++sumireVolumeCode(float level)
++{
++    return level >= 0.0f && level <= 1.0f ? (unsigned)(level*1000.0f+0.5f) : 1001u;
++}
++static unsigned
++sumirePortCode(NSString *port)
++{
++    if (!port) return 0;
++    if ([port isEqualToString:@"Speaker"]) return 1;
++    if ([port isEqualToString:@"Receiver"]) return 2;
++    return 3;
++}
++static unsigned
++sumireCategoryCode(NSString *name)
++{
++    if ([name isEqualToString:@"Ringtone"] || [name isEqualToString:@"Ringer"]) return 1;
++    if ([name isEqualToString:@"Audio/Video"]) return 2;
++    return name ? 3 : 0;
++}
++static void
++sumireAudioRead(void)
++{
++    Class<SumireAudioSession> cls = (Class<SumireAudioSession>)NSClassFromString(@"AVAudioSession");
++    if (!cls || ![(Class)cls respondsToSelector:@selector(sharedInstance)]) {
++        kernelLog("V47 session unavailable");
++        return;
++    }
++    id<SumireAudioSession> s = [cls sharedInstance];
++    if (!s || ![(id)s respondsToSelector:@selector(outputVolume)] ||
++        ![(id)s respondsToSelector:@selector(currentRoute)] ||
++        ![(id)s respondsToSelector:@selector(outputNumberOfChannels)] ||
++        ![(id)s respondsToSelector:@selector(sampleRate)]) {
++        kernelLog("V47 session incomplete");
++        return;
++    }
++    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
++    NSOperationQueue *queue = [NSOperationQueue new];
++    queue.maxConcurrentOperationCount = 1;
++    id observer = [center addObserverForName:@"AVSystemController_SystemVolumeDidChangeNotification"
++        object:nil queue:queue usingBlock:^(NSNotification *note) {
++            static unsigned count;
++            if (count >= 32) return;
++            ++count;
++            id level = note.userInfo[@"AVSystemController_AudioVolumeNotificationParameter"];
++            id category = note.userInfo[@"AVSystemController_AudioCategoryNotificationParameter"];
++            unsigned code = [level isKindOfClass:[NSNumber class]] ? sumireVolumeCode([level floatValue]) : 1001;
++            unsigned kind = [category isKindOfClass:[NSString class]] ? sumireCategoryCode(category) : 0;
++            char line[96];
++            snprintf(line,sizeof line,"V47 notice tick=%llu category=%u level=%u",mach_absolute_time(),kind,code);
++            kernelLog(line);
++        }];
++    @try {
++        unsigned last=~0u, lastPort=~0u, lastHz=~0u, lastChannels=~0u, reports=0;
++        uint64_t began=mach_absolute_time();
++        for (unsigned i=0;i<360 && reports<64;++i) {
++            @autoreleasepool {
++                uint64_t tick=mach_absolute_time();
++                if (tick<began || tick-began>180*19200000ULL) break;
++                unsigned level=sumireVolumeCode([s outputVolume]);
++                id<SumireAudioRoute> r=[s currentRoute];
++                id<SumireAudioRoute> first=[[r outputs] firstObject];
++                unsigned port=sumirePortCode([first portType]);
++                NSInteger n=[s outputNumberOfChannels];
++                unsigned channels=n>=0 && n<=64 ? (unsigned)n : 65u;
++                double rate=[s sampleRate];
++                unsigned hz=rate>=0 && rate<=384000 ? (unsigned)(rate+0.5) : 384001u;
++                uint64_t elapsed=mach_absolute_time()-tick;
++                if (level!=last || port!=lastPort || hz!=lastHz || channels!=lastChannels || !(i%20) || elapsed>1920000) {
++                    char line[126];
++                    snprintf(line,sizeof line,"V47 session tick=%llu level=%u port=%u hz=%u channels=%u us=%llu",
++                        tick,level,port,hz,channels,elapsed*10/192);
++                    kernelLog(line);
++                    last=level;lastPort=port;lastHz=hz;lastChannels=channels;
++                    ++reports;
++                }
++                if (elapsed>1920000) break;
++            }
++            usleep(500000);
++        }
++    } @finally {
++        [center removeObserver:observer];
++    }
++}
++static void
++sumireAudioSchedule(void)
++{
++    const char *prog=getprogname();
++    if (!prog || strcmp(prog,"SpringBoard")) return;
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC),
++        dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW,0),^{
++            @autoreleasepool {
++                @try { sumireAudioRead(); }
++                @catch (__unused NSException *ex) { kernelLog("V47 session exception"); }
++            }
++        });
++}
++
+ 
+ static void
+ mtlLogSink(const char *line)
+@@ -213,15 +324,14 @@
+ 	gMtl = d;
+ 	op2_trace("G GPU rendering through op2mtl (%.60s)", M.device_name(d));
+     char version[112];
+-    snprintf(version, sizeof version, "V40 plugin=29 %.24s capture=off pso=64", getprogname());
++    snprintf(version, sizeof version, "V47 plugin=30 %.24s capture=off pso=64", getprogname());
+     kernelLog(version);
++    sumireAudioSchedule();
+ 	/* where the code is in this process, so a crash's pc can be found in the unstripped builds (atos -l) */
+ 	Dl_info a, b;
+ 	if (dladdr((const void *)M.version, &a) && dladdr((const void *)&mtlOpen, &b))
+ 		op2_trace("G images: op2mtl.dylib at %p, OP2Metal at %p", a.dli_fbase, b.dli_fbase);
+-	pthread_t w;
+-	if (pthread_create(&w, NULL, watchdogThread, NULL) == 0)
+-		pthread_detach(w);
++
+ }
+ 
+ /* the GPU device, opened on first use; NULL when this process renders with the CPU stubs */
+@@ -274,46 +384,6 @@
+ 	return (double)(mach_absolute_time() - t0) * tb.numer / tb.denom / 1e6;
+ }
+ 
+-/* the first n bytes as hex, for the binding trace */
+-static const char *
+-hexOf(const void *p, size_t n, char *out, size_t cap)
+-{
+-	static const char hx[] = "0123456789abcdef";
+-	size_t k = 0;
+-	for (size_t i = 0; p && i < n && k + 2 < cap; i++) {
+-		uint8_t b = ((const uint8_t *)p)[i];
+-		out[k++] = hx[b >> 4];
+-		out[k++] = hx[b & 15];
+-	}
+-	out[k] = 0;
+-	return out;
+-}
+-
+-/*
+- * G5b stuck-watchdog. Round g5b-4: backboardd spun at 200% CPU after making its render target, before its first
+- * GPU commit, for the rest of the boot, and nothing said where. A GPU operation (pass, commit, pipeline, texture)
+- * marks itself busy; if one is still busy after 20 s, or no GPU commit has happened 30 s after the last pipeline
+- * was made, the threads using CPU are sampled: pc, lr and the frame-pointer chain, as image+offset for atos.
+- * Stacks are copied while each thread is suspended and only resolved (dladdr, logging) after it is resumed, so a
+- * thread suspended inside dyld or malloc cannot deadlock the sampler.
+- */
+-static volatile uint64_t gBusySince, gLastPipelineAt;
+-static const char *volatile gBusyWhat;
+-static volatile unsigned gCommitsSeen;
+-
+-static void
+-busyBegin(const char *what)
+-{
+-	gBusyWhat = what;
+-	gBusySince = mach_absolute_time();
+-}
+-
+-static void
+-busyEnd(void)
+-{
+-	gBusySince = 0;
+-}
+-
+ static void
+ addrText(uint64_t a, char *out, size_t cap)
+ {
+@@ -325,104 +395,6 @@
+ 	} else {
+ 		snprintf(out, cap, "%llx", (unsigned long long)a);
+ 	}
+-}
+-
+-#define W_THREADS 8
+-#define W_FRAMES 14
+-
+-static void
+-sampleThreads(const char *why)
+-{
+-	char line[128];
+-	snprintf(line, sizeof line, "M %s: W %s", getprogname(), why);
+-	kernelLog(line);
+-	thread_act_array_t th;
+-	mach_msg_type_number_t n;
+-	if (task_threads(mach_task_self(), &th, &n) != KERN_SUCCESS)
+-		return;
+-	thread_t me = mach_thread_self();
+-	uint64_t pcs[W_THREADS][W_FRAMES];
+-	unsigned np[W_THREADS], idx[W_THREADS], cpu[W_THREADS], nt = 0;
+-	for (unsigned i = 0; i < n; i++) {
+-		struct thread_basic_info bi;
+-		mach_msg_type_number_t bc = THREAD_BASIC_INFO_COUNT;
+-		if (th[i] != me && nt < W_THREADS &&
+-		    thread_info(th[i], THREAD_BASIC_INFO, (thread_info_t)&bi, &bc) == KERN_SUCCESS &&
+-		    bi.cpu_usage > TH_USAGE_SCALE / 4 && thread_suspend(th[i]) == KERN_SUCCESS) {
+-			arm_thread_state64_t st;
+-			mach_msg_type_number_t sc = ARM_THREAD_STATE64_COUNT;
+-			unsigned k = 0;
+-			if (thread_get_state(th[i], ARM_THREAD_STATE64, (thread_state_t)&st, &sc) == KERN_SUCCESS) {
+-				pcs[nt][k++] = st.__pc;
+-				pcs[nt][k++] = st.__lr;
+-				uint64_t fp = st.__fp;
+-				while (k < W_FRAMES && fp && !(fp & 7)) {
+-					uint64_t fr[2];
+-					vm_size_t got = 0;
+-					if (vm_read_overwrite(mach_task_self(), (vm_address_t)fp, sizeof fr, (vm_address_t)fr, &got) !=
+-					        KERN_SUCCESS || got != sizeof fr)
+-						break;
+-					if (fr[1])
+-						pcs[nt][k++] = fr[1];
+-					if (fr[0] <= fp)
+-						break;
+-					fp = fr[0];
+-				}
+-			}
+-			thread_resume(th[i]);
+-			np[nt] = k;
+-			idx[nt] = i;
+-			cpu[nt] = (unsigned)bi.cpu_usage / 10;
+-			nt++;
+-		}
+-		mach_port_deallocate(mach_task_self(), th[i]);
+-	}
+-	mach_port_deallocate(mach_task_self(), me);
+-	vm_deallocate(mach_task_self(), (vm_address_t)th, n * sizeof th[0]);
+-
+-	for (unsigned t = 0; t < nt; t++) {
+-		size_t k = 0;
+-		for (unsigned j = 0; j < np[t]; j++) {
+-			char a[48];
+-			addrText(pcs[t][j], a, sizeof a);
+-			if (k == 0)
+-				k = (size_t)snprintf(line, sizeof line, "M %s: W t%u %u%%%s", getprogname(), idx[t], cpu[t],
+-				                     j ? " .." : "");
+-			k += (size_t)snprintf(line + k, sizeof line - k, " %s", a);
+-			if (k > 88 || j + 1 == np[t]) {
+-				kernelLog(line);
+-				k = 0;
+-			}
+-		}
+-	}
+-	if (!nt) {
+-		snprintf(line, sizeof line, "M %s: W no thread is using CPU", getprogname());
+-		kernelLog(line);
+-	}
+-}
+-
+-static void *
+-watchdogThread(__unused void *arg)
+-{
+-	unsigned samples = 0;
+-	BOOL idleSampled = NO;
+-	while (samples < 3) {
+-		sleep(5);
+-		uint64_t t = gBusySince, lp = gLastPipelineAt;
+-		char why[100];
+-		if (t && msSince(t) > 20000) {
+-			snprintf(why, sizeof why, "stuck %.0f s in %s", msSince(t) / 1000, gBusyWhat ? gBusyWhat : "?");
+-			sampleThreads(why);
+-			samples++;
+-			sleep(30);
+-		} else if (!idleSampled && lp && !gCommitsSeen && msSince(lp) > 30000) {
+-			snprintf(why, sizeof why, "no GPU commit %.0f s after the last pipeline", msSince(lp) / 1000);
+-			sampleThreads(why);
+-			idleSampled = YES;
+-			samples++;
+-		}
+-	}
+-	return NULL;
+ }
+ 
+ /* Structs and architectures */
+@@ -1144,19 +1116,6 @@
+ 	if (!t || t->private43 || !bytes || !r.size.width || !r.size.height)
+ 		return;
+ 	if (t->gpu) {
+-		/* round fable-20: status-bar layers drew as opaque black boxes: what alpha does CA hand us? The corner and
+-		 * centre pixel of the first uploads of 4-byte textures */
+-		static unsigned sTraced;
+-		if (sTraced < 24 && bytesPerPixel(t->pixelFormat) == 4 && level == 0 && r.size.width >= 8 &&
+-		    r.size.height >= 8) {
+-			sTraced++;
+-			const uint8_t *c0 = (const uint8_t *)bytes;
+-			const uint8_t *cm = (const uint8_t *)bytes + (r.size.height / 2) * bpr + (r.size.width / 2) * 4;
+-			op2_trace("R %lux%lu fmt %lu bpr %lu tex %lux%lu: corner %02x%02x%02x%02x centre %02x%02x%02x%02x",
+-			          (unsigned long)r.size.width, (unsigned long)r.size.height, (unsigned long)t->pixelFormat,
+-			          (unsigned long)bpr, (unsigned long)t->width, (unsigned long)t->height, c0[0], c0[1], c0[2],
+-			          c0[3], cm[0], cm[1], cm[2], cm[3]);
+-		}
+ 		if (!M.texture_replace(t->gpu, (uint32_t)level, (uint32_t)r.origin.x, (uint32_t)r.origin.y,
+ 		                       (uint32_t)r.size.width, (uint32_t)r.size.height, bytes, bpr))
+ 			op2_log(@"G replaceRegion: %s", M.last_error());
+@@ -1336,7 +1295,6 @@
+ 	if (dev && surface) {
+ 		IOSurfaceRef s = (IOSurfaceRef)surface;
+ 		size_t planes = IOSurfaceGetPlaneCount(s);
+-		busyBegin("texture_from_iosurface");
+ 		if (planes == 2 && t->pixelFormat >= 500 && t->pixelFormat < 600) {
+ 			t->gpu = M.texture_new(dev, 80 /* BGRA8Unorm */, (uint32_t)t->width, (uint32_t)t->height, 1, 1);
+ 			t->yuv = t->gpu != NULL;
+@@ -1373,7 +1331,6 @@
+ 				        (unsigned long)plane, planes, (unsigned long)t->pixelFormat, (unsigned long)t->width,
+ 				        (unsigned long)t->height, off, stride, t->gpu ? "GPU" : "none");
+ 		}
+-		busyEnd();
+ 		if (!t->gpu)
+ 			op2_log(@"G iosurface texture not on the GPU: %s", M.last_error());
+ 	}
+@@ -2145,11 +2102,8 @@
+     }
+ 
+ 	uint64_t t0 = mach_absolute_time();
+-	busyBegin("pipeline_new");
+ 	p->gpu = M.pipeline_new(dev, d);
+ 	sumireTiming(SumirePipeline, t0, mach_absolute_time());
+-	busyEnd();
+-    gLastPipelineAt = mach_absolute_time();
+     if (p->gpu && key) [cache setObject:pipeline forKey:key];
+     if (!p->gpu) __atomic_add_fetch(&gSumireBad, 1, __ATOMIC_RELAXED);
+     if (p->serial == 1 || !(p->serial % 64)) sumireReportPSO();
+@@ -2169,13 +2123,6 @@
+ 	NSUInteger off[2][OP2MTL_MAX_BUFFERS];
+ };
+ 
+-/* one whole frame logged, draw by draw (round fable-22: icons and dock missing under metal=2): the first commit
+- * that starts 60 s after the first GPU commit; at most 160 draws */
+-/* off (2) by default: the trace kept texture pointers across frames and touched freed ones under metal=3
+- * (rounds fable-25/26: backboardd and SpringBoard crashed in stateOf's ivar lookup). 1 = trace. */
+-static volatile int gFrameTrace = 2;
+-static int gFrameTraceOn;   /* set by metal=8x before any Metal object exists */
+-static unsigned gFrameTraceN;
+ /* Time spent in a render pass includes encoding, resource binds and
+  * lazy shader work. It is wall time and may overlap pipeline spans. */
+ static uint64_t sumirePassTicks, sumireLockTicks, sumirePassMax, sumirePassWindow;
+@@ -2206,7 +2153,7 @@
+     }
+ }
+ 
+-static __unsafe_unretained id gTraceTex[2][4];
++
+ 
+ /* per process, under gPassLock */
+ static struct {
+@@ -2221,7 +2168,6 @@
+         M.pass_end(gMtl);
+         sumireRecordPass(e->started, e->waitTicks, mach_absolute_time());
+         e->pipeline = nil;
+-		busyEnd();
+ 		e->gpu = NO;
+ 		pthread_mutex_unlock(&gPassLock);
+ 	}
+@@ -2302,11 +2248,9 @@
+     }
+     e->started = mach_absolute_time();
+     e->waitTicks = e->started - requested;
+-	busyBegin("a render pass");   /* until endEncoding */
+     if (!M.pass_begin(gMtl, att)) {
+         __atomic_add_fetch(&gSumireBeginFail, 1, __ATOMIC_RELAXED);
+         __atomic_add_fetch(&gSumireDropped, 1, __ATOMIC_RELAXED);
+-		busyEnd();
+ 		op2_log(@"G pass: %s", M.last_error());
+ 		pthread_mutex_unlock(&gPassLock);
+ 		return enc;
+@@ -2316,13 +2260,6 @@
+         if (n == 1 || !(n % 256)) sumireReportPSO();
+     }
+     M.set_pipeline(gMtl, NULL);   /* nothing carries over from another pass */
+-	memset(gTraceTex, 0, sizeof gTraceTex);   /* never a texture from another pass (it may be freed by now) */
+-	if (gFrameTrace == 1 && gFrameTraceN < 300) {
+-		struct op2_texture *t0 = rpd.colorAttachments[0].texture ? textureOf(rpd.colorAttachments[0].texture) : NULL;
+-		op2_trace("F c%u pass -> %lux%lu fmt %lu load %lu%s", gStat.commits + 1, t0 ? (unsigned long)t0->width : 0UL,
+-		          t0 ? (unsigned long)t0->height : 0UL, t0 ? (unsigned long)t0->pixelFormat : 0UL,
+-		          (unsigned long)rpd.colorAttachments[0].loadAction, t0 && t0->iosurface ? " iosurface" : "");
+-	}
+ 	e->gpu = YES;
+ 	void **cslot = stateOf(self);
+ 	struct op2_cmd_buf *cb = cslot ? (struct op2_cmd_buf *)*cslot : NULL;
+@@ -2441,11 +2378,7 @@
+ 		return;
+ 	e->buf[st][index] = nil;
+ 	M.set_bytes(gMtl, st, (unsigned)index, bytes, length);
+-	if (gStat.traced < 4) {
+-		char hx[72];
+-		op2_trace("B %c%lu bytes %lu: %s", st ? 'f' : 'v', (unsigned long)index, (unsigned long)length,
+-		          hexOf(bytes, MIN(length, (NSUInteger)32), hx, sizeof hx));
+-	}
++
+ }
+ 
+ static void
+@@ -2512,8 +2445,8 @@
+ 	if (!encOf(self))
+ 		return;
+ 	struct op2_texture *t = texture ? textureOf(texture) : NULL;
+-	if (gFrameTrace == 1 && st < 2 && index < 4)
+-		gTraceTex[st][index] = texture;
++
++
+ 	if (t && t->src && t->srcUploaded != gFrameGen)
+ 		textureUploadSource(t);
+ 	if (t && t->yuv && t->iosurface)
+@@ -2571,52 +2504,6 @@
+ 	encSetFragmentSampler(self, _cmd, sampler, sindex);
+ }
+ 
+-/* the first draws of a process: which pipeline, which buffers, and the first bytes of each (CA's constants) */
+-static void
+-traceDraw(struct op2_encoder *e, const char *what)
+-{
+-	if (gStat.traced >= 4)
+-		return;
+-	unsigned n = ++gStat.traced;
+-	struct op2_pipeline *p = pipelineOf(e->pipeline);
+-	op2_trace("D%u %s P%u %s + %s", n, what, p ? p->serial : 0, p ? p->v : "?", p ? p->f : "?");
+-	for (unsigned st = 0; st < 2; st++)
+-		for (unsigned i = 0; i < 8; i++) {
+-			struct op2_buffer *b = e->buf[st][i] ? bufferOf(e->buf[st][i]) : NULL;
+-			if (!b)
+-				continue;
+-			NSUInteger off = e->off[st][i];
+-			char hx[72];
+-			op2_trace("D%u %c%u len %lu off %lu %s: %s", n, st ? 'f' : 'v', i, (unsigned long)b->length,
+-			          (unsigned long)off, b->gpu ? "gpu" : "cpu",
+-			          off < b->length ? hexOf((const uint8_t *)b->bytes + off, MIN(b->length - off, (NSUInteger)32),
+-			                                 hx, sizeof hx) : "-");
+-			/* the stage-in vertex: CA's colours (half4 at 40 and 48) are past the first 32 bytes */
+-			if (st == 0 && i == 0 && off + 56 <= b->length)
+-				op2_trace("D%u v0 +32: %s", n, hexOf((const uint8_t *)b->bytes + off + 32, 24, hx, sizeof hx));
+-		}
+-}
+-
+-static void
+-frameTraceDraw(struct op2_encoder *e, const char *kind, NSUInteger count)
+-{
+-	if (gFrameTrace != 1 || gFrameTraceN >= 300)
+-		return;
+-	gFrameTraceN++;
+-	struct op2_pipeline *p = pipelineOf(e->pipeline);
+-	char tx[80] = "";
+-	size_t k = 0;
+-	for (unsigned i = 0; i < 4; i++) {
+-		struct op2_texture *t = gTraceTex[1][i] ? textureOf(gTraceTex[1][i]) : NULL;
+-		if (t && k + 1 < sizeof tx)
+-			k += (size_t)snprintf(tx + k, sizeof tx - k, " t%u=%lux%lu/%lu%s", i, (unsigned long)t->width,
+-			                      (unsigned long)t->height, (unsigned long)t->pixelFormat,
+-			                      t->gpu ? "" : "!cpu");
+-	}
+-	op2_trace("F%u c%u %s P%u%s n%lu%s", gFrameTraceN, gStat.commits + 1, kind, p ? p->serial : 0,
+-	          e->drawable ? "" : " SKIP", (unsigned long)count, tx);
+-}
+-
+ static void
+ drawDone(BOOL ok)
+ {
+@@ -2634,7 +2521,6 @@
+ 	struct op2_encoder *e = encOf(self);
+ 	if (!e)
+ 		return;
+-	frameTraceDraw(e, "idx", count);
+ 	if (!e->drawable) {
+ 		gStat.skipped++;
+ 		return;
+@@ -2645,7 +2531,6 @@
+ 		op2_log(@"G indexed draw skipped: the index buffer is not a GPU buffer");
+ 		return;
+ 	}
+-	traceDraw(e, "indexed");
+ 	drawDone(M.draw_indexed(gMtl, (uint32_t)prim, (uint32_t)count, (uint32_t)itype, ib->gpu, ioff,
+ 	                        (uint32_t)(instances ? instances : 1)));
+ }
+@@ -2662,12 +2547,10 @@
+ 	struct op2_encoder *e = encOf(self);
+ 	if (!e)
+ 		return;
+-	frameTraceDraw(e, "arr", count);
+ 	if (!e->drawable) {
+ 		gStat.skipped++;
+ 		return;
+ 	}
+-	traceDraw(e, "arrays");
+ 	drawDone(M.draw(gMtl, (uint32_t)prim, (uint32_t)start, (uint32_t)count, (uint32_t)(instances ? instances : 1)));
+ }
+ 
+@@ -2695,17 +2578,14 @@
+         snprintf(note, sizeof note, "V39 slow %.16s commit_lock=%llu:%llu", getprogname(), queued, t0);
+         kernelLog(note);
+     }
+-	busyBegin("commit + wait");
+ 	uint64_t fence = M.commit(gMtl);
+ 	uint64_t submittedAt = mach_absolute_time();
+ 	BOOL done = M.wait(gMtl, fence, 2000000000ull);
+ 	uint64_t finishedAt = mach_absolute_time();
+ 	sumireTiming(SumireSubmit, t0, submittedAt);
+ 	sumireTiming(SumireWait, submittedAt, finishedAt);
+-	busyEnd();
+ 	double ms = msSince(t0);
+ 	gStat.commits++;
+-	gCommitsSeen = gStat.commits;
+ 	gFrameGen++;
+ 	gStat.waitMs += ms;
+ 	if (ms > gStat.maxMs)
+@@ -2723,16 +2603,6 @@
+         sumireReportPSO();
+ 	}
+ 
+-	/* from commit 1000: the home screen with its dock (round fable-27 was there by commit 1282) */
+-	if (gFrameTraceOn == 1 && gFrameTrace == 2 && gFrameTraceN == 0 && gStat.commits >= 1000) {
+-		gFrameTraceOn = 2;
+-		gFrameTrace = 1;   /* from the next command buffer on */
+-	}
+-	/* round fable-24: every draw from the first commit on, until 300 are logged */
+-	if (gFrameTrace == 1 && gFrameTraceN >= 300) {
+-		gFrameTrace = 2;
+-		op2_trace("F end: 300 draws by commit %u, %u skipped", gStat.commits, gStat.skipped);
+-	}
+ 	pthread_mutex_unlock(&gPassLock);
+ }
+ 
+@@ -3018,7 +2888,6 @@
+ 			 *   metal=2   compositor on the GPU          metal=12  the same without framebuffer fetch
+ 			 *   metal=22  16-bit varyings left 16-bit    metal=32  both
+ 			 *   metal=42  framebuffer fetch through a shadow copy (the fable-16/17 way) instead of in place
+-			 *   metal=83  every process on the GPU + the whole-frame draw trace
+ 			 */
+ 			int v = atoi(at + 6);
+ 			level = v % 10;
+@@ -3028,8 +2897,7 @@
+ 				setenv("OP2MTL_F16VARY", "1", 1);
+ 			if ((v / 10) & 4)   /* metal=42: framebuffer fetch through a shadow copy instead of in place */
+ 				setenv("OP2MTL_FBCOPY", "1", 1);
+-			if ((v / 10) & 8)   /* metal=83: metal=3 + the whole-frame draw trace (first 300 draws) */
+-				gFrameTraceOn = 1;
++
+ 		}
+ 	}
+ 

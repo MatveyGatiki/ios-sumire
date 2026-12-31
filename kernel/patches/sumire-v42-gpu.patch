@@ -1,0 +1,591 @@
+--- a/iokit/Kernel/arm/OP2GPU.cpp
++++ b/iokit/Kernel/arm/OP2GPU.cpp
+@@ -1592,7 +1592,8 @@
+ static uint64_t gPoolBytes = OP2_GPU_POOL_BYTES;
+ #define OP2_GPU_POOL_MIN     (2ULL << 20)
+ #define OP2_GPU_POOL_GRANULE (64ULL << 10)
+-#define OP2_GPU_POOL_EXTENTS 128
++/* One free interval per two granules covers worst-case fragmentation. */
++#define OP2_GPU_POOL_EXTENTS (OP2_GPU_POOL_BYTES3 / OP2_GPU_POOL_GRANULE / 2 + 1)
+ static IOBufferMemoryDescriptor *gPool;
+ static uint8_t *gPoolKaddr;
+ static uint64_t gPoolPhys;
+@@ -1600,10 +1601,22 @@
+ static unsigned gPoolNFree;
+ static IOLock *gPoolLock;
+ 
++/* Match the wired-memory cost of v40. The disposable kernel already
++ * reserves 96 MiB for writes, 1.5 MiB for maps and up to 1.16 MiB for
++ * the verified fixture. The carve-out stays disjoint from all /var data. */
++static uint64_t
++sumire_pool_budget(uint32_t metal, int mode)
++{
++    if (metal < 3) return OP2_GPU_POOL_BYTES;
++    return mode == 2 || mode == 3 ? OP2_GPU_POOL_BYTES3 - (100ULL << 20) : OP2_GPU_POOL_BYTES3;
++}
++
+ static void
+ op2_pool_init(uint32_t metal_level)
+ {
+-	gPoolBytes = metal_level >= 3 ? OP2_GPU_POOL_BYTES3 : OP2_GPU_POOL_BYTES;
++	int mode = 0;
++    PE_parse_boot_argn("sumire_var", &mode, sizeof(mode));
++    gPoolBytes = sumire_pool_budget(metal_level, mode);
+ 	gPoolLock = IOLockAlloc();
+ 	gPool = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+ 	    kIODirectionInOut | kIOMemoryKernelUserShared | kIOMemoryPhysicallyContiguous,
+@@ -1619,7 +1632,7 @@
+ 	gPoolFree[0].off = 0;
+ 	gPoolFree[0].len = gPoolBytes;
+ 	gPoolNFree = 1;
+-	IOLog("OP2 GPU POOL: %llu MB at phys 0x%llx for buffers of %llu MB or more\n", gPoolBytes >> 20,
++	IOLog("OP2 GPU POOL: %llu MB at phys 0x%llx for large buffers >=%llu MB plus medium tail\n", gPoolBytes >> 20,
+ 	      gPoolPhys, OP2_GPU_POOL_MIN >> 20);
+ }
+ 
+@@ -2245,6 +2258,97 @@
+ 	return &fBuffers[idx];
+ }
+ 
++/* Sumire v42. The stock 2 MiB boundary misses allocations for 1242x678 RG8
++ * and A8 textures. Protect a contiguous 128 MiB span for large clients,
++ * place medium buffers at the high end and leave the low-first policy for
++ * full-size targets and IOSurfaces unchanged. gPoolLock protects all edits. */
++#define SUMIRE_POOL_MEDIUM (512ULL << 10)
++#define SUMIRE_POOL_KEEP (128ULL << 20)
++static unsigned sumire_medium_ok, sumire_medium_miss, sumire_rescued;
++static unsigned sumire_gpu_refused, sumire_gpu_slow;
++
++static bool
++sumire_pool_tail(uint64_t len, uint64_t *off)
++{
++    if (!gPool || !gPoolLock || !len || (len & (OP2_GPU_POOL_GRANULE - 1)))
++        return false;
++    bool ok = false;
++    IOLockLock(gPoolLock);
++    unsigned largest = 0;
++    for (unsigned i = 1; i < gPoolNFree; ++i)
++        if (gPoolFree[i].len > gPoolFree[largest].len) largest = i;
++    if (gPoolNFree && gPoolFree[largest].len >= SUMIRE_POOL_KEEP) {
++        for (unsigned n = gPoolNFree; n; --n) {
++            unsigned i = n - 1;
++            if (gPoolFree[i].len < len ||
++                (i == largest && gPoolFree[i].len - len < SUMIRE_POOL_KEEP))
++                continue;
++            gPoolFree[i].len -= len;
++            *off = gPoolFree[i].off + gPoolFree[i].len;
++            if (!gPoolFree[i].len) {
++                memmove(&gPoolFree[i], &gPoolFree[i+1], (gPoolNFree-i-1) * sizeof(gPoolFree[0]));
++                --gPoolNFree;
++            }
++            ok = true;
++            break;
++        }
++    }
++    IOLockUnlock(gPoolLock);
++    return ok;
++}
++
++static IOMemoryDescriptor *
++sumire_gem_pool(uint64_t size, uint64_t *off, uint64_t *reserved,
++    void **kaddr, uint64_t *phys)
++{
++    uint64_t len = (size + OP2_GPU_GUARD + OP2_GPU_POOL_GRANULE - 1) & ~(OP2_GPU_POOL_GRANULE - 1);
++    bool tail = size < OP2_GPU_POOL_MIN;
++    if (!gPool || !(tail ? sumire_pool_tail(len, off) : op2_pool_alloc(len, off)))
++        return NULL;
++    IOMemoryDescriptor *d = IOSubMemoryDescriptor::withSubRange(gPool, (IOByteCount)*off,
++        (IOByteCount)len, kIODirectionInOut);
++    if (!d) {
++        op2_pool_free(*off, len);
++        *off = 0;
++        return NULL;
++    }
++    *reserved = len;
++    *kaddr = gPoolKaddr + *off;
++    *phys = gPoolPhys + *off;
++    return d;
++}
++
++static void
++sumire_gem_result(uint64_t size, uint64_t reserved, bool ok, uint64_t started)
++{
++    uint64_t us = (mach_absolute_time() - started) * 10 / 192;
++    unsigned n = 0;
++    if (!ok)
++        n = __atomic_add_fetch(&sumire_gpu_refused, 1, __ATOMIC_RELAXED);
++    if (us >= 20000)
++        n = __atomic_add_fetch(&sumire_gpu_slow, 1, __ATOMIC_RELAXED);
++    if (reserved && size < SUMIRE_POOL_MEDIUM)
++        n = __atomic_add_fetch(&sumire_rescued, 1, __ATOMIC_RELAXED);
++    if (size >= SUMIRE_POOL_MEDIUM && size < OP2_GPU_POOL_MIN) {
++        unsigned *count = reserved ? &sumire_medium_ok : &sumire_medium_miss;
++        n = __atomic_add_fetch(count, 1, __ATOMIC_RELAXED);
++    }
++    if (!ok || (n && (n <= 12 || !(n % 64)))) {
++        IOLog("Sumire alloc size=%llu reserved=%llu ok=%u us=%llu tick=%llu\n",
++            size, reserved, unsigned(ok), us, mach_absolute_time());
++    }
++}
++
++extern "C" void sumire_gpu_report(uint64_t tick);
++void sumire_gpu_report(uint64_t tick)
++{
++#define SUMIRE_COUNT(x) __atomic_load_n(&sumire_##x, __ATOMIC_RELAXED)
++    IOLog("Sumire pool tick=%llu medium=%u fallback=%u rescued=%u refused=%u slow=%u\n", tick,
++        SUMIRE_COUNT(medium_ok), SUMIRE_COUNT(medium_miss), SUMIRE_COUNT(rescued),
++        SUMIRE_COUNT(gpu_refused), SUMIRE_COUNT(gpu_slow));
++#undef SUMIRE_COUNT
++}
++
+ IOReturn
+ OP2GPUUserClient::gemNew(struct msm_gem_new *req)
+ {
+@@ -2266,8 +2370,9 @@
+ 	static uint32_t refusals;
+ 	if (slot == -1) {
+ 		IOLockUnlock(fLock);
+-		if (refusals++ < 20)
+-			IOLog("OP2 GPU Client: gemNew %llu bytes refused: all %u buffer slots in use\n", req->size,
++		__atomic_fetch_add(&sumire_gpu_refused, 1, __ATOMIC_RELAXED);
++        if (refusals++ < 20)
++            IOLog("OP2 GPU Client: gemNew %llu bytes refused: all %u buffer slots in use\n", req->size,
+ 			      OP2_GPU_MAX_BUFFERS);
+ 		return kIOReturnNoSpace;
+ 	}
+@@ -2275,20 +2380,9 @@
+ 	IOMemoryDescriptor *desc = NULL;
+ 	void *kaddr = NULL;
+ 	uint64_t phys = 0, pool_off = 0, pool_len = 0;
+-	if (gPool && aligned_size >= OP2_GPU_POOL_MIN) {
+-		uint64_t len = (aligned_size + OP2_GPU_GUARD + OP2_GPU_POOL_GRANULE - 1) & ~(OP2_GPU_POOL_GRANULE - 1);
+-		if (op2_pool_alloc(len, &pool_off)) {
+-			desc = IOSubMemoryDescriptor::withSubRange(gPool, (IOByteCount)pool_off, (IOByteCount)len,
+-			                                            kIODirectionInOut);
+-			if (desc) {
+-				pool_len = len;
+-				kaddr = gPoolKaddr + pool_off;
+-				phys = gPoolPhys + pool_off;
+-			} else {
+-				op2_pool_free(pool_off, len);
+-			}
+-		}
+-	}
++    uint64_t allocTick = mach_absolute_time();
++    if (aligned_size >= SUMIRE_POOL_MEDIUM)
++        desc = sumire_gem_pool(aligned_size, &pool_off, &pool_len, &kaddr, &phys);
+ 	if (!desc) {
+ 		/* G5b: below 4 GB (the identity map's GPU addresses are 32-bit), physically contiguous */
+ 		IOBufferMemoryDescriptor *bmd = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+@@ -2302,9 +2396,13 @@
+ 			phys = (uint64_t)bmd->getPhysicalAddress();
+ 		}
+ 	}
+-	if (!desc) {
+-		IOLockUnlock(fLock);
+-		if (refusals++ < 20)
++    /* A small allocation reaches the tail only after an ordinary failure. */
++    if (!desc && aligned_size < SUMIRE_POOL_MEDIUM)
++        desc = sumire_gem_pool(aligned_size, &pool_off, &pool_len, &kaddr, &phys);
++    sumire_gem_result(aligned_size, pool_len, desc != NULL, allocTick);
++    if (!desc) {
++        IOLockUnlock(fLock);
++        if (refusals++ < 20)
+ 		{
+ 			uint64_t pfree = 0, plargest = 0;
+ 			if (gPoolLock) {
+--- a/iokit/Kernel/arm/OP2Surface.cpp
++++ b/iokit/Kernel/arm/OP2Surface.cpp
+@@ -243,6 +243,48 @@
+ op2_surface_seed(OP2Surface *s)
+ {
+ 	return (uint32_t *)(void *)((uint8_t *)s->state->getBytesNoCopy() + OP2_SURFACE_STATE_SEED);
++}
++
++/* Publish cached CPU writes before increasing the seed. The regular
++ * user-client method and fast trap must have the same ordering. Only
++ * count operations, never surface addresses, content or client IDs. */
++static unsigned sumire_unlocks, sumire_fast_unlocks, sumire_initial_clean;
++static unsigned sumire_read_clean, sumire_reads, sumire_clean_reads;
++extern "C" unsigned sumire_surface_mode(unsigned command);
++extern "C" void sumire_surface_report(uint64_t tick);
++unsigned sumire_surface_mode(unsigned command)
++{
++    if (command == 'U' || command == 'W')
++        __atomic_store_n(&sumire_read_clean, unsigned(command == 'U'), __ATOMIC_RELAXED);
++    return __atomic_load_n(&sumire_read_clean, __ATOMIC_RELAXED);
++}
++void sumire_surface_report(uint64_t tick)
++{
++#define SUMIRE_COUNT(x) __atomic_load_n(&sumire_##x, __ATOMIC_RELAXED)
++    IOLog("Sumire surface tick=%llu write=%u trap=%u init=%u read=%u clean=%u mode=%u\n",
++        tick, SUMIRE_COUNT(unlocks), SUMIRE_COUNT(fast_unlocks), SUMIRE_COUNT(initial_clean),
++        SUMIRE_COUNT(reads), SUMIRE_COUNT(clean_reads), sumire_surface_mode(0));
++#undef SUMIRE_COUNT
++}
++static inline void
++sumire_surface_read(OP2Surface *s, unsigned options)
++{
++    if (!(options & kIOSurfaceLockReadOnly) || !op2_gpu_renders() || !s->kernelBuffer ||
++        s->mapCache != kIOMapDefaultCache) return;
++    __atomic_fetch_add(&sumire_reads, 1, __ATOMIC_RELAXED);
++    if (!sumire_surface_mode(0)) return;
++    op2_civac((vm_offset_t)s->kernelBuffer, (vm_size_t)s->allocSize);
++    __atomic_fetch_add(&sumire_clean_reads, 1, __ATOMIC_RELAXED);
++}
++static inline uint32_t
++sumire_surface_written(OP2Surface *s, bool fast)
++{
++    if (op2_gpu_renders() && s->kernelBuffer) {
++        op2_civac((vm_offset_t)s->kernelBuffer, (vm_size_t)s->allocSize);
++        unsigned *counter = fast ? &sumire_fast_unlocks : &sumire_unlocks;
++        __atomic_fetch_add(counter, 1, __ATOMIC_RELAXED);
++    }
++    return OSIncrementAtomic((volatile SInt32 *)op2_surface_seed(s)) + 1;
+ }
+ 
+ uint32_t
+@@ -1114,8 +1156,11 @@
+ 		if (mem != NULL) {
+ 			if (s->kernelBuffer != NULL && carveout_phys == 0) {
+ 				bzero(s->kernelBuffer, s->allocSize);
+-				if (s->poolLen)   /* the zeros through a cached alias: to RAM before the GPU reads it */
+-					op2_civac((vm_offset_t)s->kernelBuffer, (vm_size_t)s->allocSize);
++				if (s->poolLen || op2_gpu_renders()) {
++                    if (!s->poolLen)
++                        __atomic_fetch_add(&sumire_initial_clean, 1, __ATOMIC_RELAXED);
++                    op2_civac((vm_offset_t)s->kernelBuffer, (vm_size_t)s->allocSize);
++                }
+ 			}
+ 			s->memory = mem;
+ 			if (!op2_surface_publish(s)) {
+@@ -1207,8 +1252,9 @@
+ 			ref->release();
+ 			return kIOReturnNoMemory;
+ 		}
+-		op2_surface_fill_result(ref->surface, ref, out);
+-		static uint32_t op2_surf_locks_logged = 0;
++        sumire_surface_read(ref->surface, options);
++        op2_surface_fill_result(ref->surface, ref, out);
++        static uint32_t op2_surf_locks_logged = 0;
+ 		if (op2_surf_locks_logged < 16) {
+ 			op2_surf_locks_logged++;
+ 			IOLog("OP2 SURF: lock id %u options 0x%x -> seed %u base 0x%llx\n",
+@@ -1237,10 +1283,9 @@
+ 		if (options & kIOSurfaceLockReadOnly) {
+ 			new_seed = op2_surface_get_seed(s);
+ 		} else {
+-			new_seed = OSIncrementAtomic((volatile SInt32 *)op2_surface_seed(s)) + 1;
+-			if (op2_gpu_renders() && s->kernelBuffer != NULL)
+-				op2_civac((vm_offset_t)s->kernelBuffer, (vm_size_t)s->allocSize);
+-		}
++            new_seed = sumire_surface_written(s, false);
++        }
++
+ 		__asm__ volatile("dmb sy" ::: "memory");
+ 		static uint32_t op2_surf_unlocks_logged = 0;
+ 		if (op2_surf_unlocks_logged < 16) {
+@@ -1364,7 +1409,7 @@
+ static IOReturn
+ op2_surface_seed_out(OP2Surface *s, void *seedOut, bool bump)
+ {
+-	uint32_t seed = bump ? OSIncrementAtomic((volatile SInt32 *)op2_surface_seed(s)) + 1 :
++	uint32_t seed = bump ? sumire_surface_written(s, true) :
+ 	    *op2_surface_seed(s);
+ 	if (seedOut != NULL && copyout(&seed, (user_addr_t)seedOut, sizeof(seed)) != 0) {
+ 		return kIOReturnBadArgument;
+@@ -1391,13 +1436,14 @@
+ }
+ 
+ IOReturn
+-IOSurfaceRootUserClient::trapLock(void *id, __unused void *options, void *seedOut,
++IOSurfaceRootUserClient::trapLock(void *id, void *options, void *seedOut,
+     void *, void *, void *)
+ {
+ 	OP2Surface *s = op2_surface_held(fLock, fRefs, (uint32_t)(uintptr_t)id);
+ 	if (s == NULL) {
+ 		return kIOReturnNotFound;
+ 	}
++	sumire_surface_read(s, (unsigned)(uintptr_t)options);
+ 	IOReturn ret = op2_surface_seed_out(s, seedOut, false);
+ 	s->release();
+ 	return ret;
+--- a/bsd/dev/op2_usb.c
++++ b/bsd/dev/op2_usb.c
+@@ -216,7 +216,7 @@
+ 
+ #if defined(ARM64_BOARD_SUMIRE)
+ /* Only when no terminal owns the port and sumire_stack=4 is requested.
+- * Accept nine fixed, newline-free tags. Never forward a diagnostic tag
++ * Accept thirteen fixed, newline-free tags. Never forward a diagnostic tag
+  * to the tty or interpret the payload as a command line. */
+ extern void sumire_ui_mode(unsigned command);
+ static int sumire_tags;
+@@ -231,7 +231,8 @@
+ 	}
+ 	pos = c == '@' ? 1 : 0;
+ 	if (c == 'A' || c == 'B' || c == 'M' || c == 'Q' || c == 'S' ||
+-	    c == 'R' || c == 'N' || c == 'C' || c == 'D')
++	    c == 'R' || c == 'N' || c == 'C' || c == 'D' ||
++	    c == 'T' || c == 'V' || c == 'U' || c == 'W')
+ 		sumire_ui_mode(c);
+ }
+ #endif
+--- a/iokit/Kernel/arm/OP2Framebuffer.cpp
++++ b/iokit/Kernel/arm/OP2Framebuffer.cpp
+@@ -822,7 +822,7 @@
+     int stackMode = 0;
+     PE_parse_boot_argn("sumire_stack", &stackMode, sizeof(stackMode));
+     fLab = (stackMode == 4);
+-    if (fLab) IOLog("Sumire v40: display lab, A filter=0 samples=1\n");
++    if (fLab) IOLog("Sumire v42: display lab, A filter=0 samples=1 pace=V read=W\n");
+ 	fVsync->setTimeoutUS(OP2_FB_VSYNC_US);
+ 
+ 	IOLog("OP2 FB: fPixels=0x%lx fPhys=0x%llx %ux%u stride=%u\n",
+@@ -1084,6 +1084,134 @@
+     sumire_build.swap = 0;
+ }
+ 
++/* Workloop-owned telemetry: sample one pixel per 20x20 output square
++ * from the source rows used by the downsampler. Only aggregate counts
++ * leave the workloop. No screen data, hashes or locations in the log. */
++enum { SUMIRE_TILE_W = 54, SUMIRE_TILE_H = 96, SUMIRE_TILE_N = SUMIRE_TILE_W*SUMIRE_TILE_H };
++struct SumireTileFrame {
++    uint32_t rgb[SUMIRE_TILE_N];
++    uint32_t swap, target;
++    uint64_t tick;
++};
++static SumireTileFrame sumire_tiles[3];
++static SumireTileFrame *sumire_pending = &sumire_tiles[0], *sumire_last = &sumire_tiles[1],
++    *sumire_older = &sumire_tiles[2];
++static unsigned sumire_pairs, sumire_equal, sumire_triples, sumire_local_back, sumire_quiet_back;
++static unsigned sumire_alt_back, sumire_biggest, sumire_pace, sumire_under60, sumire_short;
++static uint64_t sumire_last_delivery, sumire_min_gap, sumire_observe_ticks;
++
++static inline unsigned
++sumire_pace_mode(unsigned cmd)
++{
++    if (cmd == 'T' || cmd == 'V')
++        __atomic_store_n(&sumire_pace, unsigned(cmd == 'T'), __ATOMIC_RELAXED);
++    return __atomic_load_n(&sumire_pace, __ATOMIC_RELAXED);
++}
++static inline uint64_t
++sumire_spacing(void)
++{
++    return sumire_pace_mode(0) ? 384000ULL : 300000ULL;
++}
++static inline uint32_t
++sumire_timer_us(uint64_t deadline, uint64_t now)
++{
++    return now < deadline ? (uint32_t)((deadline - now) * 10 / 192) + 1 : 1;
++}
++static void
++sumire_tiles_sample(uintptr_t base, uint32_t pitch, const uint32_t *ymap, uint32_t swap, uint32_t target)
++{
++    uint64_t begin = mach_absolute_time();
++    for (unsigned y = 0; y < SUMIRE_TILE_H; ++y) {
++        const uint32_t *line = (const uint32_t *)(base + (uint64_t)ymap[y*20+10] * pitch);
++        for (unsigned x = 0; x < SUMIRE_TILE_W; ++x)
++            sumire_pending->rgb[y * SUMIRE_TILE_W + x] = line[x * 23 + 11] & 0xffffffu;
++    }
++    sumire_pending->swap = swap;
++    sumire_pending->target = target;
++    sumire_observe_ticks += mach_absolute_time() - begin;
++}
++static inline bool
++sumire_rgb_close(uint32_t a, uint32_t b, int limit)
++{
++    for (unsigned i = 0; i < 3; ++i) {
++        int d = (int)(a & 255) - (int)(b & 255);
++        if (d < -limit || d > limit) return false;
++        a >>= 8;
++        b >>= 8;
++    }
++    return true;
++}
++static void
++sumire_tiles_kick(uint32_t swap, uint64_t now)
++{
++    if (!swap || sumire_pending->swap != swap) {
++        sumire_older->swap = sumire_last->swap = sumire_pending->swap = 0;
++        sumire_last_delivery = 0;
++        return;
++    }
++    uint64_t begin = mach_absolute_time();
++    sumire_pending->tick = now;
++    if (sumire_last_delivery && now >= sumire_last_delivery) {
++        uint64_t gap = now - sumire_last_delivery;
++        if (!sumire_min_gap || gap < sumire_min_gap) sumire_min_gap = gap;
++        if (gap < 320000ULL) ++sumire_under60;
++        if (gap < 300000ULL) ++sumire_short;
++    }
++    sumire_last_delivery = now;
++    if (sumire_last->swap) {
++        ++sumire_pairs;
++        bool triple = sumire_older->swap && now - sumire_older->tick <= 250*19200ULL;
++        if (triple) ++sumire_triples;
++        unsigned changed = 0, significant = 0, groups = 0;
++        for (unsigned y = 0; y < SUMIRE_TILE_H; y += 3) {
++            for (unsigned x = 0; x < SUMIRE_TILE_W; x += 3) {
++                unsigned back = 0;
++                for (unsigned r = 0; r < 3; ++r) {
++                    unsigned i = (y+r)*SUMIRE_TILE_W + x;
++                    for (unsigned k = i; k < i+3; ++k) {
++                        uint32_t a = sumire_pending->rgb[k], b = sumire_last->rgb[k];
++                        if (a == b) continue;
++                        ++changed;
++                        if (!triple || sumire_rgb_close(a, b, 39)) continue;
++                        ++significant;
++                        if (sumire_rgb_close(a, sumire_older->rgb[k], 8)) ++back;
++                    }
++                }
++                if (back >= 4) ++groups;
++            }
++        }
++        if (!changed) ++sumire_equal;
++        if (groups) {
++            ++sumire_local_back;
++            if (significant <= SUMIRE_TILE_N / 8) ++sumire_quiet_back;
++            bool alt = sumire_pending->target == sumire_older->target &&
++                sumire_pending->target != sumire_last->target;
++            if (alt) ++sumire_alt_back;
++            if (groups > sumire_biggest) sumire_biggest = groups;
++            if (sumire_local_back <= 12 || !(sumire_local_back % 90))
++                IOLog("Sumire patch tick=%llu swap=%u groups=%u strong=%u alt=%u n=%u\n",
++                    now, swap, groups, significant, unsigned(alt), sumire_local_back);
++        }
++    }
++    SumireTileFrame *old = sumire_older;
++    sumire_older = sumire_last;
++    sumire_last = sumire_pending;
++    sumire_pending = old;
++    sumire_pending->swap = 0;
++    sumire_observe_ticks += mach_absolute_time() - begin;
++}
++static void
++sumire_tiles_report(uint64_t now)
++{
++    IOLog("Sumire tiles tick=%llu pairs=%u equal=%u triples=%u back=%u quiet=%u alt=%u biggest=%u cost_us=%llu\n",
++        now, sumire_pairs, sumire_equal, sumire_triples, sumire_local_back, sumire_quiet_back,
++        sumire_alt_back, sumire_biggest, sumire_observe_ticks * 10 / 192);
++    IOLog("Sumire pace tick=%llu limit_us=%llu min_us=%llu under60=%u short=%u\n",
++        now, sumire_spacing() * 10 / 192, sumire_min_gap * 10 / 192, sumire_under60, sumire_short);
++}
++extern "C" void sumire_gpu_report(uint64_t tick);
++extern "C" void sumire_surface_report(uint64_t tick);
++extern "C" unsigned sumire_surface_mode(unsigned command);
+ static unsigned sumire_filter, sumire_samples = 1;
+ extern "C" void sumire_ui_mode(unsigned command);
+ void sumire_ui_mode(unsigned command)
+@@ -1102,13 +1230,16 @@
+         (void)sumire_io_priority(command);
+ #endif
+         break;
++    case 'T': case 'V': (void)sumire_pace_mode(command); break;
++    case 'U': case 'W': (void)sumire_surface_mode(command); break;
+     case 'M': break;
+     default: return;
+     }
+ #if defined(ARM64_BOARD_SUMIRE)
+-    IOLog("Sumire UI mark=%c tick=%llu filter=%u samples=%u prio=%u copywait=%u\n", (int)command, mach_absolute_time(),
++    IOLog("Sumire UI mark=%c tick=%llu filter=%u samples=%u prio=%u copywait=%u pace=%u read=%u\n", (int)command, mach_absolute_time(),
+         __atomic_load_n(&sumire_filter, __ATOMIC_RELAXED), __atomic_load_n(&sumire_samples, __ATOMIC_RELAXED),
+-        sumire_io_priority(0), __atomic_load_n(&sumire_barrier, __ATOMIC_RELAXED));
++        sumire_io_priority(0), __atomic_load_n(&sumire_barrier, __ATOMIC_RELAXED),
++        sumire_pace_mode(0), sumire_surface_mode(0));
+ #endif
+ }
+ 
+@@ -1167,7 +1298,10 @@
+         if (ready < fLightAt) fLightAt = ready;
+     }
+     IOLockUnlock(fLock);
+-    if (fLab) sumire_delivered(id, now);
++    if (fLab) {
++        sumire_delivered(id, now);
++        sumire_tiles_kick(id, now);
++    }
+     if (first)
+         IOLog("Sumire kick id=%u swap=%u tick=%llu dt_us=%llu\n", seq, id, now, (now - start) * 10 / 192);
+     if (wake)
+@@ -1321,6 +1455,11 @@
+     }
+     if (fb->fLab && (started || elapsed)) {
+         sumire_io_window(now, elapsed != 0);
++        if (elapsed) {
++            sumire_gpu_report(now);
++            sumire_surface_report(now);
++            sumire_tiles_report(now);
++        }
+         if (elapsed)
+             IOLog("Sumire pixels tick=%llu checked=%u changed=%u large=%u aba=%u copywait=%u waited=%u late=%u copy_us=%llu\n",
+                 now, sumire_checked, sumire_changed, sumire_large, sumire_returns,
+@@ -1348,8 +1487,7 @@
+ 
+ /* Minimum spacing between DSI kicks: a command-mode transfer must finish
+  * before the next START, or the START is lost and the panel keeps a stale
+- * frame. 15.6 ms at 19.2 MHz. Frames are deferred, never dropped. */
+-#define OP2_FB_MIN_KICK_TICKS 300000ULL
++ * frame. V uses the old 15.625 ms, T tests 20 ms. */
+ 
+ static uint64_t op2_fb_perf_n, op2_fb_perf_sum_us, op2_fb_perf_max_us;
+ static uint64_t op2_fb_perf_deferred, op2_fb_perf_early, op2_fb_swapwait_timeouts, op2_fb_swapwait_waits;
+@@ -1367,7 +1505,8 @@
+ void
+ AppleCLCD::presentPending(void)
+ {
+-	uint64_t now = mach_absolute_time();
++    uint64_t now = mach_absolute_time();
++    const uint64_t spacing = sumire_spacing();
+     /* fFlipPending and the scanout registers belong to this workloop.
+      * A sleep request invalidates stale content, but never blocks SwapWait. */
+     IOLockLock(fLock);
+@@ -1382,9 +1521,12 @@
+     IOLockUnlock(fLock);
+     if (blank) {
+         fFlipPending = fShortHold = fGoodBottom = false;
+-        if (fLab) sumire_delivered(0, now);
+-        if (op2_fb_last_kick && now - op2_fb_last_kick < OP2_FB_MIN_KICK_TICKS) {
+-            if (fPresentNow) fPresentNow->setTimeoutUS(16000);
++        if (fLab) {
++            sumire_delivered(0, now);
++            sumire_tiles_kick(0, now);
++        }
++        if (op2_fb_last_kick && now - op2_fb_last_kick < spacing) {
++            if (fPresentNow) fPresentNow->setTimeoutUS(sumire_timer_us(op2_fb_last_kick + spacing, now));
+             return;
+         }
+         uint32_t idx = fDoubleBuffer ? (fFrontBuf ^ 1) : fFrontBuf;
+@@ -1411,8 +1553,8 @@
+         return;
+     }
+     bool early = false;
+-	if (op2_fb_last_kick != 0 && (now - op2_fb_last_kick) < OP2_FB_MIN_KICK_TICKS) {
+-		uint64_t wait_ticks = OP2_FB_MIN_KICK_TICKS - (now - op2_fb_last_kick);
++	if (op2_fb_last_kick != 0 && (now - op2_fb_last_kick) < spacing) {
++		uint64_t wait_ticks = spacing - (now - op2_fb_last_kick);
+ 		op2_fb_perf_deferred++;
+ 		if (fPresentNow != NULL) {
+ 			fPresentNow->setTimeoutUS((uint32_t)(wait_ticks * 10 / 192) + 50);
+@@ -1450,11 +1592,11 @@
+     fEarlyCopy = false;
+     if (fFlipPending && fPresentNow) {
+         uint64_t tick = mach_absolute_time();
+-        uint64_t due = fShortHold ? fHoldUntil : op2_fb_last_kick + OP2_FB_MIN_KICK_TICKS;
++        uint64_t due = fShortHold ? fHoldUntil : op2_fb_last_kick + spacing;
+         IOLockLock(fLock);
+         bool queued = fDirty || fNeedBlank;
+         IOLockUnlock(fLock);
+-        fPresentNow->setTimeoutUS(!queued && due > tick ? (uint32_t)((due - tick) * 10 / 192 + 1) : 1);
++        fPresentNow->setTimeoutUS(queued ? 1 : sumire_timer_us(due, tick));
+     }
+ 	uint64_t us = ((mach_absolute_time() - t0) * 10) / 192;
+ 	if (early && fEarlyRejected) {
+@@ -2273,6 +2415,7 @@
+                         if (sample) {
+                             sumire_copy_time += mach_absolute_time() - t0;
+                             sumire_grid(src + s->offset, s->bytesPerRow, sy_map, get32(rec, 0x40), target_id, true);
++                            sumire_tiles_sample(src + s->offset, s->bytesPerRow, sy_map, get32(rec, 0x40), target_id);
+                         }
+ 						static uint32_t sDstBandLogged = 0;
+ 						if (++sDstBandLogged <= 3 || (sDstBandLogged % 600) == 0) {
